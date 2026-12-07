@@ -367,17 +367,19 @@ class MainActivity : AppCompatActivity() {
             btnRecordTrace.setText(R.string.btn_record_trace)
         }
 
-        if (!hudVisible) return
-        // Cheap system polls at ~1 Hz (thermal) and ~0.33 Hz (device header summary).
+        // Thermal poll at ~1 Hz runs even with the HUD hidden so trace `tel`/`summary` stay populated.
         if (hudTick % 10 == 0) {
             trackerController.telemetry.quality.setThermalStatus(
                 com.amazingfish.prizeclaw3d.telemetry.DeviceInfoCollector.thermalStatusName(this)
             )
         }
-        if (hudTick % 30 == 0 || deviceSummary.isEmpty()) {
+        val refreshDeviceSummary = hudTick % 30 == 0
+        hudTick++
+
+        if (!hudVisible) return
+        if (refreshDeviceSummary || deviceSummary.isEmpty()) {
             deviceSummary = trackerController.deviceInfo()?.hudSummary() ?: ""
         }
-        hudTick++
         val snap = trackerController.telemetry.snapshot(nowNanos)
         val q = trackerController.telemetry.quality.snapshot(nowNanos)
         val spec = filamentRenderer.screenSpec
