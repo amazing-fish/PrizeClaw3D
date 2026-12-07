@@ -62,8 +62,37 @@ jobs:
         with:
           gradle-version: "8.8"
 
+      - name: Decode stable APK signing key (fail-closed)
+        env:
+          KEYSTORE_B64: ${{ secrets.APK_SIGNING_KEYSTORE_B64 }}
+        run: |
+          if [ -z "${KEYSTORE_B64}" ]; then
+            echo "::error::APK_SIGNING_KEYSTORE_B64 secret is missing; refusing to publish an APK signed with a random runner key (upgrades would require uninstall)."
+            exit 1
+          fi
+          printf '%s' "${KEYSTORE_B64}" | base64 -d > "${RUNNER_TEMP}/prizeclaw3d-release.jks"
+          echo "PRIZECLAW_KEYSTORE_PATH=${RUNNER_TEMP}/prizeclaw3d-release.jks" >> "$GITHUB_ENV"
+
       - name: Run JVM unit tests and build Debug APK
+        env:
+          PRIZECLAW_KEYSTORE_PASSWORD: ${{ secrets.APK_SIGNING_STORE_PASSWORD }}
+          PRIZECLAW_KEY_ALIAS: ${{ secrets.APK_SIGNING_KEY_ALIAS }}
+          PRIZECLAW_KEY_PASSWORD: ${{ secrets.APK_SIGNING_KEY_PASSWORD }}
         run: gradle testDebugUnitTest assembleDebug --no-daemon --console=plain
+
+      - name: Verify stable signing certificate
+        env:
+          # Public SHA-256 fingerprint of the stable PrizeClaw3D signing certificate (not a secret).
+          EXPECTED_CERT_SHA256: "eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc"
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          CERTS="$("${SDK_ROOT}/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk)"
+          echo "${CERTS}" | grep -i "SHA-256"
+          if ! echo "${CERTS}" | grep -qi "SHA-256 digest: ${EXPECTED_CERT_SHA256}"; then
+            echo "::error::APK signing certificate does not match the pinned stable fingerprint."
+            exit 1
+          fi
+          rm -f "${PRIZECLAW_KEYSTORE_PATH}"
 
       - name: Attach Debug APK to GitHub Release
         env:

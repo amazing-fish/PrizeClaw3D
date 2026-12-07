@@ -92,7 +92,17 @@ class GyroRingBuffer(private val capacity: Int = 128) {
  * Includes a conservative online stationary bias estimator so thermal gyro offset does not
  * cause slow drift during 1.5s Edge-Hold windows.
  */
-class RawGyroRingBuffer(private val capacity: Int = 512) {
+class RawGyroRingBuffer(private val capacity: Int = DEFAULT_CAPACITY) {
+
+    companion object {
+        /**
+         * History length sized so the full 2.0s Edge-Hold window (plus camera age margin) stays
+         * covered even at `SENSOR_DELAY_FASTEST` rates of up to ~1.6kHz. The previous 512-sample
+         * buffer covered only ~1.1s at typical 400–500Hz FASTEST rates, silently truncating
+         * rotation history during long Edge-Hold windows.
+         */
+        const val DEFAULT_CAPACITY: Int = 4096
+    }
 
     data class IntegrationResult(
         /**
@@ -253,13 +263,16 @@ class RawGyroRingBuffer(private val capacity: Int = 512) {
         var coveredNs = 0L
         var intervals = 0
 
-        // Find first logical offset whose interval [t_i, t_{i+1}] overlaps [fromNanos, toNanos].
-        var offset = 0
-        while (offset < size - 1) {
-            val iNext = (oldestIdx + offset + 1) % capacity
-            if (timestamps[iNext] > fromNanos) break
-            offset++
+        // Find first logical offset whose interval [t_i, t_{i+1}] overlaps [fromNanos, toNanos]:
+        // the smallest offset with t_{offset+1} > fromNanos (timestamps are strictly increasing),
+        // located by binary search so the larger history buffer stays O(log n) per render frame.
+        var lo = 0
+        var hi = size - 1
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (timestamps[(oldestIdx + mid + 1) % capacity] > fromNanos) hi = mid else lo = mid + 1
         }
+        var offset = lo
 
         while (offset < size - 1) {
             val i0 = (oldestIdx + offset) % capacity
