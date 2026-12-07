@@ -55,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private var touchSimEnabled = false
     private var simEyeMeters = Vec3(0f, 0.02f, 0.45f)
     private var cameraPermissionGranted = false
+    private var initialized = false
 
     private val plushDisplayNames = arrayOf("Mochi Cat", "Lop Bunny", "Chubby Bear", "Pancake Whale")
 
@@ -62,6 +63,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         cameraPermissionGranted = granted
+        if (!initialized) return@registerForActivityResult
         if (granted) {
             trackerController.start(this, filamentRenderer.screenSpec, cameraPermissionGranted = true)
         } else {
@@ -71,6 +73,7 @@ class MainActivity : AppCompatActivity() {
 
     private val hudRefreshRunnable = object : Runnable {
         override fun run() {
+            if (!initialized) return
             updateHudAndGameUi()
             mainHandler.postDelayed(this, 100L)
         }
@@ -80,95 +83,123 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContentView(R.layout.activity_main)
-        hideSystemBars()
+        try {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            setContentView(R.layout.activity_main)
+            hideSystemBars()
 
-        surfaceView = findViewById(R.id.filamentSurfaceView)
-        hudCard = findViewById(R.id.telemetryHudCard)
-        hudText = findViewById(R.id.hudTelemetryText)
-        scoreBadge = findViewById(R.id.scoreBadge)
-        phaseLabel = findViewById(R.id.phaseLabel)
-        joystick = findViewById(R.id.clawJoystick)
-        btnDropClaw = findViewById(R.id.btnDropClaw)
-        btnResetJitter = findViewById(R.id.btnResetJitter)
-        btnResetPlush = findViewById(R.id.btnResetPlush)
-        btnToggleSim = findViewById(R.id.btnToggleSim)
-        btnToggleHud = findViewById(R.id.btnToggleHud)
+            surfaceView = findViewById(R.id.filamentSurfaceView)
+            hudCard = findViewById(R.id.telemetryHudCard)
+            hudText = findViewById(R.id.hudTelemetryText)
+            scoreBadge = findViewById(R.id.scoreBadge)
+            phaseLabel = findViewById(R.id.phaseLabel)
+            joystick = findViewById(R.id.clawJoystick)
+            btnDropClaw = findViewById(R.id.btnDropClaw)
+            btnResetJitter = findViewById(R.id.btnResetJitter)
+            btnResetPlush = findViewById(R.id.btnResetPlush)
+            btnToggleSim = findViewById(R.id.btnToggleSim)
+            btnToggleHud = findViewById(R.id.btnToggleHud)
 
-        trackerController = HeadTrackerController(this)
-        filamentRenderer = FilamentRenderer(
-            context = this,
-            surfaceView = surfaceView,
-            trackerController = trackerController,
-            onScreenSpecUpdated = { spec ->
-                if (cameraPermissionGranted) {
-                    trackerController.start(this, spec, cameraPermissionGranted = true)
+            trackerController = HeadTrackerController(this)
+            filamentRenderer = FilamentRenderer(
+                context = this,
+                surfaceView = surfaceView,
+                trackerController = trackerController,
+                onScreenSpecUpdated = { spec ->
+                    if (cameraPermissionGranted) {
+                        trackerController.start(this, spec, cameraPermissionGranted = true)
+                    }
+                }
+            )
+            filamentRenderer.init()
+            initialized = true
+
+            joystick.onMoveListener = { mx, mz ->
+                filamentRenderer.setJoystickInput(mx, mz)
+            }
+
+            btnDropClaw.setOnClickListener {
+                filamentRenderer.triggerDrop()
+            }
+
+            btnResetJitter.setOnClickListener {
+                trackerController.telemetry.resetJitterWindow()
+            }
+
+            btnResetPlush.setOnClickListener {
+                filamentRenderer.resetPlushies()
+            }
+
+            btnToggleSim.setOnClickListener {
+                setTouchSimMode(!touchSimEnabled)
+            }
+
+            btnToggleHud.setOnClickListener {
+                hudVisible = !hudVisible
+                hudCard.visibility = if (hudVisible) View.VISIBLE else View.GONE
+                btnToggleHud.setText(if (hudVisible) R.string.hud_toggle_hide else R.string.hud_toggle_show)
+            }
+
+            // Touch-drag eye simulation on open viewport when Touch Sim mode is active
+            surfaceView.setOnTouchListener { v, event ->
+                if (!touchSimEnabled) return@setOnTouchListener false
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        val nx = ((event.x / v.width.coerceAtLeast(1)) - 0.5f) * 2f
+                        val ny = (0.5f - (event.y / v.height.coerceAtLeast(1))) * 2f
+                        val z = 0.45f
+                        val maxLat = z * 0.70f // ~±35°
+                        simEyeMeters = Vec3(
+                            (nx * maxLat).coerceIn(-maxLat, maxLat),
+                            (ny * maxLat).coerceIn(-maxLat, maxLat),
+                            z
+                        )
+                        trackerController.fusion.setManualOverride(simEyeMeters)
+                        true
+                    }
+                    else -> false
                 }
             }
-        )
-        filamentRenderer.init()
 
-        joystick.onMoveListener = { mx, mz ->
-            filamentRenderer.setJoystickInput(mx, mz)
+            cameraPermissionGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (!cameraPermissionGranted) {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        } catch (t: Throwable) {
+            showStartupErrorScreen(t)
         }
+    }
 
-        btnDropClaw.setOnClickListener {
-            filamentRenderer.triggerDrop()
+    private fun showStartupErrorScreen(t: Throwable) {
+        val trace = android.util.Log.getStackTraceString(t)
+        android.util.Log.e("PrizeClaw3D", "Startup failure", t)
+        val scroll = android.widget.ScrollView(this).apply {
+            setBackgroundColor(android.graphics.Color.parseColor("#1B1816"))
+            setPadding(36, 96, 36, 48)
         }
-
-        btnResetJitter.setOnClickListener {
-            trackerController.telemetry.resetJitterWindow()
-        }
-
-        btnResetPlush.setOnClickListener {
-            filamentRenderer.resetPlushies()
-        }
-
-        btnToggleSim.setOnClickListener {
-            setTouchSimMode(!touchSimEnabled)
-        }
-
-        btnToggleHud.setOnClickListener {
-            hudVisible = !hudVisible
-            hudCard.visibility = if (hudVisible) View.VISIBLE else View.GONE
-            btnToggleHud.setText(if (hudVisible) R.string.hud_toggle_hide else R.string.hud_toggle_show)
-        }
-
-        // Touch-drag eye simulation on open viewport when Touch Sim mode is active
-        surfaceView.setOnTouchListener { v, event ->
-            if (!touchSimEnabled) return@setOnTouchListener false
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                    val nx = ((event.x / v.width.coerceAtLeast(1)) - 0.5f) * 2f
-                    val ny = (0.5f - (event.y / v.height.coerceAtLeast(1))) * 2f
-                    val z = 0.45f
-                    val maxLat = z * 0.70f // ~±35°
-                    simEyeMeters = Vec3(
-                        (nx * maxLat).coerceIn(-maxLat, maxLat),
-                        (ny * maxLat).coerceIn(-maxLat, maxLat),
-                        z
-                    )
-                    trackerController.fusion.setManualOverride(simEyeMeters)
-                    true
-                }
-                else -> false
+        val tv = TextView(this).apply {
+            text = "PrizeClaw3D Startup Error (tap to copy):\n\n$trace"
+            setTextColor(android.graphics.Color.parseColor("#FFD2C4"))
+            textSize = 12f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setOnClickListener {
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("PrizeClaw3D Crash", trace))
+                android.widget.Toast.makeText(this@MainActivity, "Copied crash log", android.widget.Toast.LENGTH_SHORT).show()
             }
         }
-
-        cameraPermissionGranted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (!cameraPermissionGranted) {
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
+        scroll.addView(tv)
+        setContentView(scroll)
     }
 
     override fun onResume() {
         super.onResume()
+        if (!initialized) return
         hideSystemBars()
         filamentRenderer.resume()
         trackerController.start(this, filamentRenderer.screenSpec, cameraPermissionGranted)
@@ -177,6 +208,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (!initialized) return
         mainHandler.removeCallbacks(hudRefreshRunnable)
         trackerController.stop()
         filamentRenderer.pause()
@@ -184,7 +216,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        filamentRenderer.destroy()
+        if (initialized) {
+            filamentRenderer.destroy()
+        }
     }
 
     private fun setTouchSimMode(enabled: Boolean) {

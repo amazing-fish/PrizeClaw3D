@@ -46,6 +46,7 @@ class ClawMachineScene(
     private lateinit var depthGridMat: Material
     private lateinit var bezelMat: Material
     private var indirectLight: IndirectLight? = null
+    private var iblCubemap: com.google.android.filament.Texture? = null
 
     // Dynamic physics-driven root entities (matches NativeClawPhysics body indices 0..8)
     private val bodyRootEntities = IntArray(NativeClawPhysics.BODY_COUNT)
@@ -84,11 +85,34 @@ class ClawMachineScene(
         depthGridMat = loadMaterial("materials/depth_grid.filamat")
         bezelMat = loadMaterial("materials/zero_parallax_frame.filamat")
 
-        val iblBuffer = readAssetBytes("ibl/warm_studio_ibl.ktx")
-        KTX1Loader.createIndirectLight(engine, iblBuffer).indirectLight?.let { ibl ->
-            ibl.intensity = 28_000f
-            scene.indirectLight = ibl
-            indirectLight = ibl
+        try {
+            val iblBuffer = readAssetBytes("ibl/warm_studio_ibl.ktx")
+            val bundle = KTX1Loader.createIndirectLight(engine, iblBuffer)
+            iblCubemap = bundle.cubemap
+            bundle.indirectLight?.let { ibl ->
+                ibl.intensity = 28_000f
+                scene.indirectLight = ibl
+                indirectLight = ibl
+            }
+        } catch (t: Throwable) {
+            // Safe procedural warm studio 3-band SH fallback if KTX1 IBL fails on any GPU driver.
+            val warmSh = floatArrayOf(
+                0.917f, 0.822f, 0.720f,
+                0.518f, 0.479f, 0.416f,
+                -0.045f, -0.020f, 0.011f,
+                0.155f, 0.152f, 0.142f,
+                0.197f, 0.184f, 0.162f,
+                -0.055f, -0.043f, -0.025f,
+                -0.029f, -0.026f, -0.018f,
+                0.054f, 0.050f, 0.055f,
+                -0.106f, -0.096f, -0.081f
+            )
+            val fallbackIbl = IndirectLight.Builder()
+                .irradiance(3, warmSh)
+                .intensity(28_000f)
+                .build(engine)
+            scene.indirectLight = fallbackIbl
+            indirectLight = fallbackIbl
         }
 
         // Warm 4000K overhead showcase key light casting soft contact & drop shadows
@@ -586,6 +610,10 @@ class ClawMachineScene(
             scene.indirectLight = null
             engine.destroyIndirectLight(it)
             indirectLight = null
+        }
+        iblCubemap?.let {
+            engine.destroyTexture(it)
+            iblCubemap = null
         }
         for (mi in materialInstances) engine.destroyMaterialInstance(mi)
         materialInstances.clear()

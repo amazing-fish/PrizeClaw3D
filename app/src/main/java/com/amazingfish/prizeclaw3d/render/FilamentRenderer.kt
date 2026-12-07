@@ -25,6 +25,7 @@ import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.DisplayHelper
 import com.google.android.filament.android.UiHelper
+import com.google.android.filament.utils.Utils
 
 /**
  * 60fps Filament renderer combining:
@@ -43,7 +44,8 @@ class FilamentRenderer(
 
     companion object {
         init {
-            Filament.init()
+            // Utils.init() invokes Filament.init() AND loads libfilament-utils-jni.so required by KTX1Loader!
+            Utils.init()
         }
     }
 
@@ -124,7 +126,7 @@ class FilamentRenderer(
             override fun onNativeWindowChanged(surface: Surface) {
                 swapChain?.let { engine.destroySwapChain(it) }
                 swapChain = engine.createSwapChain(surface)
-                displayHelper.attach(renderer, surfaceView.display)
+                surfaceView.display?.let { displayHelper.attach(renderer, it) }
             }
 
             override fun onDetachedFromSurface() {

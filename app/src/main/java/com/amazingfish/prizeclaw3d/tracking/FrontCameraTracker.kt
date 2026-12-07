@@ -169,7 +169,7 @@ class FrontCameraTracker(
                 activeDelegateName = label
                 Log.i(TAG, "MediaPipe FaceLandmarker initialized on $label delegate")
                 return
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.w(TAG, "Failed to initialize FaceLandmarker on $label delegate, trying fallback", e)
             }
         }
