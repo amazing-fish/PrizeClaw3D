@@ -21,22 +21,29 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.amazingfish.prizeclaw3d.math.Vec3
+import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.render.FilamentRenderer
 import com.amazingfish.prizeclaw3d.tracking.HeadTrackerController
+import com.amazingfish.prizeclaw3d.ui.JoystickView
 import java.util.Locale
 
 /**
- * Phase 1 Optical Verification Entry Activity.
- *
- * Hosts the edge-to-edge Filament SurfaceView, front-camera + gyro head-tracking pipeline,
- * real-time telemetry HUD, and optional touch-simulated eye preview fallback.
+ * Full Vertical Slice Entry Activity:
+ * Combines real Kooima off-axis head tracking, 120Hz Jolt Physics 3-prong claw mechanics,
+ * 4 structurally distinct plush toys, Spring Bone elasticity, cozy Filament rendering,
+ * Android VibrationEffect haptics, and real-time optical/performance telemetry HUD.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var surfaceView: SurfaceView
     private lateinit var hudCard: LinearLayout
     private lateinit var hudText: TextView
+    private lateinit var scoreBadge: TextView
+    private lateinit var phaseLabel: TextView
+    private lateinit var joystick: JoystickView
+    private lateinit var btnDropClaw: Button
     private lateinit var btnResetJitter: Button
+    private lateinit var btnResetPlush: Button
     private lateinit var btnToggleSim: Button
     private lateinit var btnToggleHud: Button
 
@@ -49,6 +56,8 @@ class MainActivity : AppCompatActivity() {
     private var simEyeMeters = Vec3(0f, 0.02f, 0.45f)
     private var cameraPermissionGranted = false
 
+    private val plushDisplayNames = arrayOf("Mochi Cat", "Lop Bunny", "Chubby Bear", "Pancake Whale")
+
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -56,14 +65,13 @@ class MainActivity : AppCompatActivity() {
         if (granted) {
             trackerController.start(this, filamentRenderer.screenSpec, cameraPermissionGranted = true)
         } else {
-            // Smooth fallback to touch-drag parallax inspection if user declines camera permission.
             setTouchSimMode(true)
         }
     }
 
     private val hudRefreshRunnable = object : Runnable {
         override fun run() {
-            updateHud()
+            updateHudAndGameUi()
             mainHandler.postDelayed(this, 100L)
         }
     }
@@ -72,7 +80,6 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Fullscreen edge-to-edge immersive mode so z=0 bezel matches physical display rim.
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_main)
@@ -81,7 +88,12 @@ class MainActivity : AppCompatActivity() {
         surfaceView = findViewById(R.id.filamentSurfaceView)
         hudCard = findViewById(R.id.telemetryHudCard)
         hudText = findViewById(R.id.hudTelemetryText)
+        scoreBadge = findViewById(R.id.scoreBadge)
+        phaseLabel = findViewById(R.id.phaseLabel)
+        joystick = findViewById(R.id.clawJoystick)
+        btnDropClaw = findViewById(R.id.btnDropClaw)
         btnResetJitter = findViewById(R.id.btnResetJitter)
+        btnResetPlush = findViewById(R.id.btnResetPlush)
         btnToggleSim = findViewById(R.id.btnToggleSim)
         btnToggleHud = findViewById(R.id.btnToggleHud)
 
@@ -98,8 +110,20 @@ class MainActivity : AppCompatActivity() {
         )
         filamentRenderer.init()
 
+        joystick.onMoveListener = { mx, mz ->
+            filamentRenderer.setJoystickInput(mx, mz)
+        }
+
+        btnDropClaw.setOnClickListener {
+            filamentRenderer.triggerDrop()
+        }
+
         btnResetJitter.setOnClickListener {
             trackerController.telemetry.resetJitterWindow()
+        }
+
+        btnResetPlush.setOnClickListener {
+            filamentRenderer.resetPlushies()
         }
 
         btnToggleSim.setOnClickListener {
@@ -112,7 +136,7 @@ class MainActivity : AppCompatActivity() {
             btnToggleHud.setText(if (hudVisible) R.string.hud_toggle_hide else R.string.hud_toggle_show)
         }
 
-        // Touch-drag eye simulation when Touch Sim mode is active (covers ±35° optical test)
+        // Touch-drag eye simulation on open viewport when Touch Sim mode is active
         surfaceView.setOnTouchListener { v, event ->
             if (!touchSimEnabled) return@setOnTouchListener false
             when (event.actionMasked) {
@@ -174,7 +198,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateHud() {
+    private fun updateHudAndGameUi() {
+        val gs = filamentRenderer.gameStatus
+        scoreBadge.text = String.format(Locale.US, "WINS %d / %d", gs.totalWins, gs.totalAttempts)
+
+        val isReady = gs.phase == NativeClawPhysics.GamePhase.IDLE_OBSERVE ||
+            gs.phase == NativeClawPhysics.GamePhase.MOVING_GANTRY
+        btnDropClaw.isEnabled = isReady
+        btnDropClaw.alpha = if (isReady) 1.0f else 0.55f
+
+        phaseLabel.text = if (gs.phase == NativeClawPhysics.GamePhase.RESULT_COOLDOWN && gs.lastWonPlushIndex in plushDisplayNames.indices) {
+            "GOT ${plushDisplayNames[gs.lastWonPlushIndex].uppercase(Locale.US)}!"
+        } else {
+            gs.phase.label
+        }
+
         if (!hudVisible) return
         val snap = trackerController.telemetry.snapshot(SystemClock.elapsedRealtimeNanos())
         val spec = filamentRenderer.screenSpec
@@ -183,12 +221,12 @@ class MainActivity : AppCompatActivity() {
 
         hudText.text = String.format(
             Locale.US,
-            "State   : %s | Gyro:%s | MP:%s\n" +
-                "Eye (mm): X=%+6.1f  Y=%+6.1f  Z=%5.1f\n" +
-                "Jitter  : %.2f mm (%.1fs) [%s <1.5mm]\n" +
-                "Render  : %.1f fps | P99=%.2f ms [%s]\n" +
-                "Tracker : %.1f fps | CamAge=%.1f ms\n" +
-                "Calib   : %.1fx%.1f mm (%s) | YawComp:%s",
+            "Track  : %s | Gyro:%s | MP:%s\n" +
+                "Eye(mm): X=%+5.1f Y=%+5.1f Z=%5.1f\n" +
+                "Jitter : %.2f mm (%.1fs) [%s]\n" +
+                "Render : %.1f fps | P99=%.2fms [%s]\n" +
+                "CamFPS : %.1f fps | Age=%.1fms\n" +
+                "Calib  : %.1fx%.1fmm (%s) Yaw:%s",
             snap.trackingState.name,
             if (snap.gyroPredicted) "ON" else "OFF",
             snap.activeDelegate,

@@ -6,16 +6,31 @@ plugins {
 android {
     namespace = "com.amazingfish.prizeclaw3d"
     compileSdk = 35
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.amazingfish.prizeclaw3d"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-optical-graybox"
+        versionCode = 2
+        versionName = "0.2.0-vertical-slice"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-std=c++17", "-O3")
+                arguments += listOf("-DANDROID_STL=c++_shared")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 

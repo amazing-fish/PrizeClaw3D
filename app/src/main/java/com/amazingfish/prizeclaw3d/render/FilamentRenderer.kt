@@ -5,7 +5,10 @@ import android.os.SystemClock
 import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceView
+import com.amazingfish.prizeclaw3d.haptics.ClawHaptics
 import com.amazingfish.prizeclaw3d.math.KooimaProjection
+import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
+import com.amazingfish.prizeclaw3d.physics.SpringBoneSolver
 import com.amazingfish.prizeclaw3d.tracking.AndroidDeviceCalibration
 import com.amazingfish.prizeclaw3d.tracking.HeadTrackerController
 import com.amazingfish.prizeclaw3d.tracking.ScreenPhysicalSpec
@@ -17,14 +20,19 @@ import com.google.android.filament.Filament
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
+import com.google.android.filament.ToneMapper
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.DisplayHelper
 import com.google.android.filament.android.UiHelper
 
 /**
- * 60fps Filament renderer configured with Linear lighting, ACES Filmic tone mapping,
- * and per-frame Robert Kooima asymmetric off-axis projection driven by [HeadTrackerController].
+ * 60fps Filament renderer combining:
+ *  - Linear lighting + ACES Filmic tone mapping
+ *  - Per-frame Robert Kooima asymmetric off-axis projection from [HeadTrackerController]
+ *  - 120Hz fixed-timestep Jolt Physics ([NativeClawPhysics]) + render interpolation
+ *  - Secondary Spring Bone plush elasticity ([SpringBoneSolver])
+ *  - Android VibrationEffect haptics ([ClawHaptics])
  */
 class FilamentRenderer(
     private val context: Context,
@@ -39,9 +47,20 @@ class FilamentRenderer(
         }
     }
 
+    data class GameStatusSnapshot(
+        val phase: NativeClawPhysics.GamePhase,
+        val totalAttempts: Int,
+        val totalWins: Int,
+        val lastWonPlushIndex: Int
+    )
+
     private val choreographer = Choreographer.getInstance()
     private val displayHelper = DisplayHelper(context)
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
+
+    private val physics = NativeClawPhysics(seed = 2026)
+    private val springSolver = SpringBoneSolver()
+    private val haptics = ClawHaptics(context)
 
     private lateinit var engine: Engine
     private lateinit var renderer: Renderer
@@ -49,15 +68,24 @@ class FilamentRenderer(
     private lateinit var view: View
     private lateinit var camera: Camera
     private lateinit var colorGrading: ColorGrading
-    private lateinit var grayboxScene: GrayboxOpticalScene
+    private lateinit var clawScene: ClawMachineScene
 
     private var cameraEntity: Int = 0
     private var swapChain: SwapChain? = null
     private var isRunning = false
-    private var startTimeNanos = 0L
+    private var lastFrameNanos = 0L
 
     @Volatile
     var screenSpec: ScreenPhysicalSpec = AndroidDeviceCalibration.readScreenSpec(context, 0, 0)
+        private set
+
+    @Volatile
+    var gameStatus: GameStatusSnapshot = GameStatusSnapshot(
+        phase = NativeClawPhysics.GamePhase.IDLE_OBSERVE,
+        totalAttempts = 0,
+        totalWins = 0,
+        lastWonPlushIndex = -1
+    )
         private set
 
     @Volatile
@@ -74,7 +102,7 @@ class FilamentRenderer(
 
         // Strict Linear color space + ACES Filmic tone mapping per engineering spec.
         colorGrading = ColorGrading.Builder()
-            .toneMapper(com.google.android.filament.ToneMapper.ACES())
+            .toneMapper(ToneMapper.ACES())
             .build(engine)
 
         view.scene = scene
@@ -84,14 +112,13 @@ class FilamentRenderer(
         view.dithering = View.Dithering.TEMPORAL
         view.setShadowingEnabled(true)
 
-        // Warm cream clear color matching bezel fallback.
         renderer.clearOptions = renderer.clearOptions.apply {
             clear = true
-            clearColor = floatArrayOf(0.12f, 0.10f, 0.09f, 1.0f)
+            clearColor = floatArrayOf(0.10f, 0.09f, 0.08f, 1.0f)
         }
 
-        grayboxScene = GrayboxOpticalScene(engine, scene, context.assets)
-        grayboxScene.initMaterialsAndLighting()
+        clawScene = ClawMachineScene(engine, scene, context.assets)
+        clawScene.initMaterialsAndLighting()
 
         uiHelper.renderCallback = object : UiHelper.RendererCallback {
             override fun onNativeWindowChanged(surface: Surface) {
@@ -117,6 +144,18 @@ class FilamentRenderer(
         uiHelper.attachTo(surfaceView)
     }
 
+    fun setJoystickInput(moveX: Float, moveZ: Float) {
+        physics.setJoystick(moveX, moveZ)
+    }
+
+    fun triggerDrop() {
+        physics.triggerDrop()
+    }
+
+    fun resetPlushies() {
+        physics.resetPlushies((SystemClock.uptimeMillis() and 0xFFFF).toInt())
+    }
+
     fun setOverrideScreenWidthMm(widthMm: Float?) {
         overrideScreenWidthMm = widthMm
         val vp = view.viewport
@@ -137,7 +176,7 @@ class FilamentRenderer(
             physicalWidthMeters = spec.widthMeters,
             physicalHeightMeters = spec.heightMeters
         )
-        grayboxScene.rebuildForAperture(
+        clawScene.rebuildCabinetForAperture(
             virtualWidth = aperture.width.toFloat(),
             virtualHeight = aperture.height.toFloat()
         )
@@ -147,7 +186,7 @@ class FilamentRenderer(
     fun resume() {
         if (isRunning) return
         isRunning = true
-        if (startTimeNanos == 0L) startTimeNanos = SystemClock.elapsedRealtimeNanos()
+        lastFrameNanos = SystemClock.elapsedRealtimeNanos()
         choreographer.postFrameCallback(this)
     }
 
@@ -159,7 +198,8 @@ class FilamentRenderer(
     fun destroy() {
         pause()
         uiHelper.detach()
-        grayboxScene.destroy()
+        clawScene.destroy()
+        physics.destroy()
         engine.destroyColorGrading(colorGrading)
         engine.destroyRenderer(renderer)
         engine.destroyView(view)
@@ -175,12 +215,30 @@ class FilamentRenderer(
 
         val sc = swapChain ?: return
         val nowNanos = SystemClock.elapsedRealtimeNanos()
-        val elapsedSec = ((nowNanos - startTimeNanos) * 1e-9).toFloat()
+        val dtSec = if (lastFrameNanos == 0L) {
+            1f / 60f
+        } else {
+            ((nowNanos - lastFrameNanos) * 1e-9).toFloat().coerceIn(1e-4f, 0.05f)
+        }
+        lastFrameNanos = nowNanos
 
-        // 1. Sample 1-Euro + gyro-predicted physical 3D eye coordinate (meters, screen center).
+        // 1. Step 120Hz Jolt Physics + render interpolation + Spring Bones + tactile haptics.
+        val snapBuf = physics.step(dtSec)
+        springSolver.stepFromSnapshot(snapBuf, dtSec)
+        clawScene.applyPhysicsSnapshot(snapBuf, springSolver)
+        haptics.processPhysicsEvents(physics.hapticBits(), physics.motorSpeedNorm())
+
+        gameStatus = GameStatusSnapshot(
+            phase = physics.phase(),
+            totalAttempts = physics.totalAttempts(),
+            totalWins = physics.totalWins(),
+            lastWonPlushIndex = physics.lastWonPlushIndex()
+        )
+
+        // 2. Sample 1-Euro + gyro-predicted physical 3D eye coordinate (meters, screen center).
         val fused = trackerController.sampleEyeForRender(nowNanos)
 
-        // 2. Compute exact Robert Kooima generalized off-axis projection & view matrices.
+        // 3. Compute exact Robert Kooima generalized off-axis projection & view matrices.
         val matrices = KooimaProjection.computeFromPhysicalEye(
             physicalScreenWidthMeters = screenSpec.widthMeters,
             physicalScreenHeightMeters = screenSpec.heightMeters,
@@ -189,12 +247,9 @@ class FilamentRenderer(
             farVirtual = 25.0
         )
 
-        // 3. Apply exact asymmetric frustum + screen-aligned camera model matrix (NO LookAt!).
+        // 4. Apply exact asymmetric frustum + screen-aligned camera model matrix (NO LookAt!).
         camera.setCustomProjection(matrices.projectionMatrix, matrices.near, matrices.far)
         camera.setModelMatrix(matrices.cameraModelMatrix)
-
-        // 4. Update subtle claw proxy idle pendulum animation.
-        grayboxScene.updateIdleAnimation(elapsedSec)
 
         // 5. Render frame.
         if (renderer.beginFrame(sc, frameTimeNanos)) {

@@ -1,0 +1,28 @@
+material {
+    name : CabinetPastel,
+    shadingModel : lit,
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float3, name : emissiveColor },
+        { type : float,  name : roughness },
+        { type : float,  name : metallic },
+        { type : float,  name : aoStrength }
+    ],
+    requires : [
+        position,
+        uv0
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec2 uv = getUV0();
+        float gradAo = mix(1.0 - materialParams.aoStrength, 1.0, clamp(uv.y * 1.1, 0.0, 1.0));
+        material.baseColor.rgb = materialParams.baseColor;
+        material.roughness = materialParams.roughness;
+        material.metallic = materialParams.metallic;
+        material.ambientOcclusion = gradAo;
+        material.emissive = vec4(materialParams.emissiveColor, 1.0);
+    }
+}

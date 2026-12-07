@@ -13,3 +13,5 @@
 *.ap_
 *.dex
 *.class
+third_party/JoltPhysics/
+build-headless/

@@ -4,30 +4,30 @@
     android:layout_height="match_parent"
     android:background="@android:color/black">
 
-    <!-- Edge-to-edge physical screen surface: z=0 virtual bezel aligns flush to these edges -->
+    <!-- Edge-to-edge physical screen surface: z=0 virtual bezel aligns flush to physical edges -->
     <SurfaceView
         android:id="@+id/filamentSurfaceView"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Toggleable Optical Verification Telemetry HUD -->
+    <!-- Top-left toggleable Optical & Physics Telemetry HUD -->
     <LinearLayout
         android:id="@+id/telemetryHudCard"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"
         android:layout_marginStart="14dp"
-        android:layout_marginTop="42dp"
+        android:layout_marginTop="40dp"
         android:background="#AA1B1816"
         android:orientation="vertical"
-        android:padding="10dp">
+        android:padding="9dp">
 
         <TextView
             android:id="@+id/hudTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:fontFamily="monospace"
-            android:text="PRIZECLAW3D // PHASE 1 OPTICAL GRAYBOX"
+            android:text="PRIZECLAW3D // VERTICAL SLICE"
             android:textColor="#F6E9D7"
             android:textSize="10sp"
             android:textStyle="bold" />
@@ -36,61 +36,134 @@
             android:id="@+id/hudTelemetryText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="3dp"
             android:fontFamily="monospace"
             android:lineSpacingExtra="2dp"
-            android:text="Initializing off-axis projection..."
+            android:text="Initializing..."
             android:textColor="#EDE2D4"
-            android:textSize="10sp" />
+            android:textSize="9.5sp" />
     </LinearLayout>
 
-    <!-- Bottom verification controls -->
+    <!-- Top-right compact utility bar -->
     <LinearLayout
-        android:id="@+id/bottomControls"
-        android:layout_width="match_parent"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:layout_marginBottom="20dp"
-        android:gravity="center"
-        android:orientation="horizontal"
-        android:paddingHorizontal="12dp">
+        android:layout_gravity="top|end"
+        android:layout_marginTop="40dp"
+        android:layout_marginEnd="14dp"
+        android:gravity="end"
+        android:orientation="vertical">
 
-        <Button
-            android:id="@+id/btnResetJitter"
+        <TextView
+            android:id="@+id/scoreBadge"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="8dp"
-            android:backgroundTint="#CC3A332E"
-            android:minWidth="0dp"
-            android:paddingHorizontal="12dp"
-            android:text="@string/btn_reset_jitter"
-            android:textAllCaps="false"
-            android:textColor="#F6E9D7"
-            android:textSize="11sp" />
-
-        <Button
-            android:id="@+id/btnToggleSim"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="8dp"
-            android:backgroundTint="#CC3A332E"
-            android:minWidth="0dp"
-            android:paddingHorizontal="12dp"
-            android:text="@string/btn_touch_sim"
-            android:textAllCaps="false"
-            android:textColor="#F6E9D7"
-            android:textSize="11sp" />
+            android:layout_height="wrap_content"
+            android:background="#CC2B2420"
+            android:fontFamily="monospace"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="5dp"
+            android:text="WINS 0 / 0"
+            android:textColor="#F6DFB7"
+            android:textSize="11sp"
+            android:textStyle="bold" />
 
         <Button
             android:id="@+id/btnToggleHud"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:backgroundTint="#CC3A332E"
+            android:layout_height="32dp"
+            android:layout_marginTop="6dp"
+            android:backgroundTint="#BB3A332E"
             android:minWidth="0dp"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="10dp"
             android:text="@string/hud_toggle_hide"
             android:textAllCaps="false"
             android:textColor="#F6E9D7"
-            android:textSize="11sp" />
+            android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/btnToggleSim"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#BB3A332E"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/btn_touch_sim"
+            android:textAllCaps="false"
+            android:textColor="#F6E9D7"
+            android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/btnResetJitter"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#BB3A332E"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/btn_reset_jitter"
+            android:textAllCaps="false"
+            android:textColor="#F6E9D7"
+            android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/btnResetPlush"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#BB3A332E"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/btn_reset_plush"
+            android:textAllCaps="false"
+            android:textColor="#F6E9D7"
+            android:textSize="10sp" />
     </LinearLayout>
+
+    <!-- Bottom tactile miniature arcade control deck (positioned over cabinet skirt, unobstructed plush view) -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="156dp"
+        android:layout_gravity="bottom"
+        android:paddingHorizontal="24dp"
+        android:paddingBottom="18dp">
+
+        <com.amazingfish.prizeclaw3d.ui.JoystickView
+            android:id="@+id/clawJoystick"
+            android:layout_width="124dp"
+            android:layout_height="124dp"
+            android:layout_gravity="bottom|start" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/phaseLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:background="#BB251F1C"
+                android:fontFamily="monospace"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="3dp"
+                android:text="OBSERVE"
+                android:textColor="#F4ECE1"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnDropClaw"
+                android:layout_width="96dp"
+                android:layout_height="96dp"
+                android:backgroundTint="#E28473"
+                android:text="@string/btn_drop_claw"
+                android:textColor="#FFF9F2"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </FrameLayout>
 </FrameLayout>
