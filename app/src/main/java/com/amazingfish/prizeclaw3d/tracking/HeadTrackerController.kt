@@ -10,7 +10,10 @@ import android.util.Log
 import androidx.lifecycle.LifecycleOwner
 import com.amazingfish.prizeclaw3d.math.Quat
 import com.amazingfish.prizeclaw3d.math.Vec3
+import com.amazingfish.prizeclaw3d.telemetry.DeviceInfo
+import com.amazingfish.prizeclaw3d.telemetry.DeviceInfoCollector
 import com.amazingfish.prizeclaw3d.telemetry.OpticalTelemetry
+import com.amazingfish.prizeclaw3d.telemetry.QualityTelemetry
 import java.io.File
 
 /**
@@ -53,11 +56,15 @@ class HeadTrackerController(
     private val tmpQuatWxyz = FloatArray(4)
     private var imuRegistered = false
 
+    @Volatile
+    private var lastScreenSpec: ScreenPhysicalSpec? = null
+
     fun start(
         lifecycleOwner: LifecycleOwner,
         screenSpec: ScreenPhysicalSpec,
         cameraPermissionGranted: Boolean
     ) {
+        lastScreenSpec = screenSpec
         if (!imuRegistered) {
             rawGyroClockCalibrator.reset()
             rotVecClockCalibrator.reset()
@@ -108,8 +115,19 @@ class HeadTrackerController(
             nowBootNanos = SystemClock.elapsedRealtimeNanos(),
             targetFile = targetFile,
             initialMeta = null,
-            onComplete = onComplete
+            onComplete = onComplete,
+            headerProvider = { deviceInfo()?.toHeaderJson() },
+            summaryProvider = {
+                val now = SystemClock.elapsedRealtimeNanos()
+                QualityTelemetry.encodeSummary(telemetry.quality.snapshot(now), telemetry.snapshot(now))
+            }
         )
+    }
+
+    /** Device / display / camera facts for the trace header and HUD (null before the first start()). */
+    fun deviceInfo(): DeviceInfo? {
+        val spec = lastScreenSpec ?: return null
+        return DeviceInfoCollector.collect(appContext, spec, cameraTracker.runtimeInfo())
     }
 
     fun stopTraceRecording() {

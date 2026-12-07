@@ -226,7 +226,11 @@ object AndroidDeviceCalibration {
         val focalLengthMm: Float,
         val sensorWidthMm: Float,
         val sensorHeightMm: Float,
-        val cameraOffsetFromScreenCenterMeters: Vec3
+        val cameraOffsetFromScreenCenterMeters: Vec3,
+        /** True if [cameraOffsetFromScreenCenterMeters] came from LENS_POSE_TRANSLATION (else bezel fallback). */
+        val cameraOffsetFromLensPose: Boolean = false,
+        /** CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES formatted as "[lo,hi]" strings. */
+        val aeTargetFpsRanges: List<String> = emptyList()
     )
 
     fun readScreenSpec(
@@ -270,6 +274,7 @@ object AndroidDeviceCalibration {
         val sensorH = sensorSize?.height ?: 3.0f
 
         var camOffset = DeviceCalibrationMath.defaultFrontCameraOffsetMeters(screenSpec.heightMeters)
+        var offsetFromLensPose = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val poseTrans = chars.get(CameraCharacteristics.LENS_POSE_TRANSLATION)
             // Only accept LENS_POSE_TRANSLATION if non-zero and physically plausible (< 20cm).
@@ -280,9 +285,13 @@ object AndroidDeviceCalibration {
                 val normSq = tx * tx + ty * ty + tz * tz
                 if (normSq > 1e-5f && normSq < 0.04f) {
                     camOffset = Vec3(tx, ty, tz)
+                    offsetFromLensPose = true
                 }
             }
         }
+        val aeRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.map { "[${it.lower},${it.upper}]" }
+            ?: emptyList()
 
         return FrontCameraHardwareProfile(
             cameraId = frontId,
@@ -292,7 +301,9 @@ object AndroidDeviceCalibration {
             focalLengthMm = focalMm,
             sensorWidthMm = sensorW,
             sensorHeightMm = sensorH,
-            cameraOffsetFromScreenCenterMeters = camOffset
+            cameraOffsetFromScreenCenterMeters = camOffset,
+            cameraOffsetFromLensPose = offsetFromLensPose,
+            aeTargetFpsRanges = aeRanges
         )
     }
 }

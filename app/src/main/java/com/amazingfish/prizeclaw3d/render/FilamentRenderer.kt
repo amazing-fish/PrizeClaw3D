@@ -10,7 +10,12 @@ import com.amazingfish.prizeclaw3d.math.KooimaProjection
 import com.amazingfish.prizeclaw3d.math.ProjectionMode
 import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.physics.SpringBoneSolver
+import com.amazingfish.prizeclaw3d.telemetry.FramePacing
+import com.amazingfish.prizeclaw3d.telemetry.MonoToBootClock
+import com.amazingfish.prizeclaw3d.telemetry.QualityTelemetry
+import com.amazingfish.prizeclaw3d.telemetry.ScreenProbe
 import com.amazingfish.prizeclaw3d.tracking.AndroidDeviceCalibration
+import com.amazingfish.prizeclaw3d.tracking.HeadPoseFusion
 import com.amazingfish.prizeclaw3d.tracking.HeadTrackerController
 import com.amazingfish.prizeclaw3d.tracking.ScreenPhysicalSpec
 import com.google.android.filament.Camera
@@ -259,10 +264,62 @@ class FilamentRenderer(
         camera.setCustomProjection(matrices.projectionMatrix, matrices.near, matrices.far)
         camera.setModelMatrix(matrices.cameraModelMatrix)
 
+        // 4b. Telemetry v2 (Issue #6): latency stages, screen-space probe jitter, frame pacing.
+        recordQualityTelemetry(frameTimeNanos, nowNanos, matrices, fused)
+
         // 5. Render frame.
         if (renderer.beginFrame(sc, frameTimeNanos)) {
             renderer.render(view)
             renderer.endFrame()
         }
+    }
+
+    // --- Telemetry v2 (Issue #6 item 3) -------------------------------------------------------
+    private val monoToBootClock = MonoToBootClock()
+    private val probePx = FloatArray(4)
+    private var lastVsyncMonoNanos = 0L
+    private var cachedRefreshHz = 60f
+    private var refreshPollCountdown = 0
+
+    private fun recordQualityTelemetry(
+        frameTimeNanos: Long,
+        renderBootNanos: Long,
+        matrices: KooimaProjection.OffAxisCameraMatrices,
+        fused: HeadPoseFusion.FusedEyeState
+    ) {
+        // Choreographer frameTimeNanos is CLOCK_MONOTONIC; the tracker runs on CLOCK_BOOTTIME.
+        val bootBefore = SystemClock.elapsedRealtimeNanos()
+        val mono = System.nanoTime()
+        val bootAfter = SystemClock.elapsedRealtimeNanos()
+        monoToBootClock.observe(bootBefore, mono, bootAfter)
+
+        if (refreshPollCountdown-- <= 0) {
+            refreshPollCountdown = 60
+            surfaceView.display?.refreshRate?.let { if (it >= 10f) cachedRefreshHz = it }
+        }
+        val vsyncNanos = FramePacing.vsyncPeriodNanos(cachedRefreshHz)
+        val intervalNanos = if (lastVsyncMonoNanos != 0L) frameTimeNanos - lastVsyncMonoNanos else 0L
+        lastVsyncMonoNanos = frameTimeNanos
+        // Present estimate = vsync timestamp + 2 vsync periods (typical GPU + compositor latch).
+        val presentBoot = monoToBootClock.monoToBoot(frameTimeNanos + 2L * vsyncNanos)
+
+        val vp = view.viewport
+        ScreenProbe.projectToPixels(matrices, QualityTelemetry.PROBE_MID_Z, vp.width, vp.height, probePx, 0)
+        ScreenProbe.projectToPixels(matrices, QualityTelemetry.PROBE_BACK_Z, vp.width, vp.height, probePx, 2)
+
+        val sample = trackerController.telemetry.quality.onFrame(
+            renderBootNanos = renderBootNanos,
+            presentBootNanos = presentBoot,
+            frameIntervalNanos = intervalNanos,
+            displayRefreshHz = cachedRefreshHz,
+            probeMidX = probePx[0],
+            probeMidY = probePx[1],
+            probeBackX = probePx[2],
+            probeBackY = probePx[3],
+            tracking = fused.state == HeadPoseFusion.TrackingState.TRACKING,
+            stateName = fused.state.name
+        )
+        val recorder = trackerController.traceRecorder
+        if (recorder.isRecording()) recorder.recordFrameTelemetry(sample)
     }
 }

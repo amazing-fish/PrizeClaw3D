@@ -1,6 +1,7 @@
 package com.amazingfish.prizeclaw3d.tracking
 
 import com.amazingfish.prizeclaw3d.math.Vec3
+import com.amazingfish.prizeclaw3d.telemetry.QualityTelemetry
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileWriter
@@ -15,10 +16,12 @@ import kotlin.math.sqrt
  * recorder for falsifiable offline regression testing of visual-inertial head tracking.
  *
  * Captures:
+ *  - Device / display / camera / delegate facts (`header`, first line; telemetry v2)
  *  - Device/camera calibration metadata (`meta`)
  *  - High-rate 200Hz+ raw gyroscope angular velocity samples (`gyro`)
  *  - Front-camera landmark frames + hardware exposure midpoint timestamps (`cam`)
  *  - 60fps rendered eye poses (`render`)
+ *  - Per-frame quality telemetry (`tel`) and an end-of-trace quality `summary` (telemetry v2)
  *
  * Buffering in memory (~0.4 MB for 15 seconds) avoids disk I/O jitter during capture;
  * the JSONL file is flushed once on a background thread when the 15s window completes.
@@ -317,7 +320,8 @@ class TrackingTraceRecorder(
         val file: File,
         val gyroCount: Int,
         val cameraCount: Int,
-        val renderCount: Int
+        val renderCount: Int,
+        val telemetryCount: Int = 0
     )
 
     private var active = false
@@ -332,6 +336,11 @@ class TrackingTraceRecorder(
     private var cameraCount = 0
     private var renderCount = 0
 
+    // Telemetry v2: device `header` (first line), per-frame `tel` samples, final `summary`.
+    private var headerProvider: (() -> String?)? = null
+    private var summaryProvider: (() -> String?)? = null
+    private val frameSamples = ArrayList<QualityTelemetry.FrameSample>(2048)
+
     @Synchronized
     fun isRecording(): Boolean = active
 
@@ -341,12 +350,19 @@ class TrackingTraceRecorder(
         return ((endBootNanos - nowBootNanos) * 1e-9).toFloat().coerceAtLeast(0f)
     }
 
+    /**
+     * @param headerProvider builds the device `header` JSON line; evaluated on the flush thread
+     *   so it reflects fully-initialized camera/delegate state.
+     * @param summaryProvider builds the end-of-trace quality `summary` JSON line (flush thread).
+     */
     @Synchronized
     fun start(
         nowBootNanos: Long,
         targetFile: File,
         initialMeta: TrackingTraceCodec.TraceMeta? = null,
-        onComplete: ((FinishSummary?, Throwable?) -> Unit)? = null
+        onComplete: ((FinishSummary?, Throwable?) -> Unit)? = null,
+        headerProvider: (() -> String?)? = null,
+        summaryProvider: (() -> String?)? = null
     ): Boolean {
         if (active) return false
         active = true
@@ -356,10 +372,20 @@ class TrackingTraceRecorder(
         onCompleteCallback = onComplete
         meta = initialMeta
         events.clear()
+        frameSamples.clear()
+        this.headerProvider = headerProvider
+        this.summaryProvider = summaryProvider
         gyroCount = 0
         cameraCount = 0
         renderCount = 0
         return true
+    }
+
+    /** Appends one per-frame telemetry v2 sample (`tel` record); ignored once the window expires. */
+    @Synchronized
+    fun recordFrameTelemetry(sample: QualityTelemetry.FrameSample) {
+        if (!active || sample.renderBootNanos >= endBootNanos) return
+        frameSamples.add(sample)
     }
 
     @Synchronized
@@ -428,6 +454,9 @@ class TrackingTraceRecorder(
     fun stopAndFlushAsync() {
         val capturedMeta: TrackingTraceCodec.TraceMeta?
         val capturedEvents: List<TrackingTraceCodec.TraceEvent>
+        val capturedSamples: List<QualityTelemetry.FrameSample>
+        val header: (() -> String?)?
+        val summary: (() -> String?)?
         val file: File
         val cb: ((FinishSummary?, Throwable?) -> Unit)?
         val gCount: Int
@@ -440,6 +469,12 @@ class TrackingTraceRecorder(
             capturedMeta = meta
             capturedEvents = ArrayList(events)
             events.clear()
+            capturedSamples = ArrayList(frameSamples)
+            frameSamples.clear()
+            header = headerProvider
+            summary = summaryProvider
+            headerProvider = null
+            summaryProvider = null
             file = outputFile ?: return
             cb = onCompleteCallback
             onCompleteCallback = null
@@ -450,13 +485,27 @@ class TrackingTraceRecorder(
 
         val ioThread = Thread({
             try {
+                val summaryLine = runCatching { summary?.invoke() }.getOrNull()
+                val headerLine = runCatching { header?.invoke() }.getOrNull()
                 file.parentFile?.mkdirs()
                 BufferedWriter(FileWriter(file, false)).use { writer ->
+                    headerLine?.let {
+                        writer.write(it)
+                        writer.newLine()
+                    }
                     capturedMeta?.let {
                         writer.write(TrackingTraceCodec.encodeMeta(it))
                         writer.newLine()
                     }
+                    var si = 0
                     for (ev in capturedEvents) {
+                        // Interleave per-frame `tel` records (approximately) by timestamp.
+                        while (si < capturedSamples.size &&
+                            capturedSamples[si].renderBootNanos <= ev.timestampBootNanos
+                        ) {
+                            writer.write(QualityTelemetry.encodeFrame(capturedSamples[si++]))
+                            writer.newLine()
+                        }
                         val line = when (ev) {
                             is TrackingTraceCodec.TraceEvent.GyroEvent -> TrackingTraceCodec.encodeGyro(ev)
                             is TrackingTraceCodec.TraceEvent.CameraEvent -> TrackingTraceCodec.encodeCamera(ev)
@@ -465,8 +514,16 @@ class TrackingTraceRecorder(
                         writer.write(line)
                         writer.newLine()
                     }
+                    while (si < capturedSamples.size) {
+                        writer.write(QualityTelemetry.encodeFrame(capturedSamples[si++]))
+                        writer.newLine()
+                    }
+                    summaryLine?.let {
+                        writer.write(it)
+                        writer.newLine()
+                    }
                 }
-                cb?.invoke(FinishSummary(file, gCount, cCount, rCount), null)
+                cb?.invoke(FinishSummary(file, gCount, cCount, rCount, capturedSamples.size), null)
             } catch (t: Throwable) {
                 cb?.invoke(null, t)
             }
