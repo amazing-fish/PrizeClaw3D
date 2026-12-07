@@ -1,0 +1,196 @@
+name: "Gemini PR Review"
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to review"
+        required: true
+        type: string
+      focus:
+        description: "Optional review focus"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  gemini-review:
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request != null &&
+       (startsWith(github.event.comment.body, '/gemini review') ||
+        startsWith(github.event.comment.body, '@gemini-cli /review')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: gemini-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+      cancel-in-progress: true
+
+    steps:
+      - name: Check GEMINI_API_KEY configuration
+        id: check_key
+        env:
+          HAS_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "${HAS_GEMINI_KEY}" != "true" ]; then
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+            if [ "${EVENT_NAME}" = "pull_request" ]; then
+              echo "::notice::GEMINI_API_KEY is not configured in Repository Actions Secrets; skipping automatic Gemini PR Review gracefully."
+              exit 0
+            else
+              echo "::error::GEMINI_API_KEY secret is required to run Gemini PR Review."
+              exit 1
+            fi
+          fi
+          echo "has_key=true" >> "$GITHUB_OUTPUT"
+
+      - name: Acknowledge comment trigger
+        if: steps.check_key.outputs.has_key == 'true' && github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+        run: |
+          gh api -X POST "repos/${REPO}/issues/comments/${COMMENT_ID}/reactions" -f content="eyes" >/dev/null || true
+
+      - name: Resolve PR context
+        if: steps.check_key.outputs.has_key == 'true'
+        id: ctx
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+          COMMENT_BODY: ${{ github.event.comment.body || inputs.focus || '' }}
+        run: |
+          PR_JSON=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
+          HEAD_SHA=$(echo "$PR_JSON" | jq -r '.head.sha')
+          BASE_SHA=$(echo "$PR_JSON" | jq -r '.base.sha')
+          TITLE=$(echo "$PR_JSON" | jq -r '.title')
+          RUN_STARTED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
+          echo "run_started_at=${RUN_STARTED_AT}" >> "$GITHUB_OUTPUT"
+          {
+            echo "PR_TITLE=${TITLE}"
+            echo "BASE_SHA=${BASE_SHA}"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout repository
+        if: steps.check_key.outputs.has_key == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Write Gemini review context
+        if: steps.check_key.outputs.has_key == 'true'
+        env:
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.ctx.outputs.head_sha }}
+          BASE_SHA: ${{ env.BASE_SHA }}
+          TITLE: ${{ env.PR_TITLE }}
+          FOCUS: ${{ github.event.comment.body || inputs.focus || '' }}
+        run: |
+          mkdir -p .gemini
+          jq -n \
+            --arg repo "$REPO" \
+            --arg pr "$PR_NUMBER" \
+            --arg head "$HEAD_SHA" \
+            --arg base "$BASE_SHA" \
+            --arg title "$TITLE" \
+            --arg focus "$FOCUS" \
+            '{repository: $repo, pr_number: ($pr | tonumber), head_sha: $head, base_sha: $base, title: $title, focus: $focus}' > .gemini/context.json
+
+      - name: Run Gemini PR Review
+        if: steps.check_key.outputs.has_key == 'true'
+        uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          gemini_model: ${{ vars.GEMINI_MODEL || 'gemini-4-hydrogen' }}
+          github_pr_number: ${{ steps.ctx.outputs.pr_number }}
+          settings: |-
+            {
+              "model": {
+                "maxSessionTurns": 24
+              },
+              "modelConfigs": {
+                "customAliases": {
+                  "gemini-4-hydrogen": {
+                    "modelConfig": {
+                      "model": "gemini-4-hydrogen",
+                      "generateContentConfig": {
+                        "thinkingConfig": {
+                          "thinkingLevel": "MEDIUM"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "mcpServers": {
+                "github": {
+                  "command": "docker",
+                  "args": [
+                    "run",
+                    "-i",
+                    "--rm",
+                    "-e",
+                    "GITHUB_PERSONAL_ACCESS_TOKEN",
+                    "ghcr.io/github/github-mcp-server:v0.27.0"
+                  ],
+                  "includeTools": [
+                    "pull_request_read",
+                    "pull_request_review_write",
+                    "add_comment_to_pending_review"
+                  ],
+                  "env": {
+                    "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"
+                  }
+                }
+              },
+              "tools": {
+                "core": [
+                  "mcp_github_*"
+                ]
+              }
+            }
+          prompt: "/repo-pr-review"
+
+      - name: Verify review landed on PR
+        if: steps.check_key.outputs.has_key == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.ctx.outputs.head_sha }}
+          RUN_STARTED_AT: ${{ steps.ctx.outputs.run_started_at }}
+          EVENT_NAME: ${{ github.event_name }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+        run: |
+          LANDED=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}/reviews" --paginate | jq -r \
+            --arg head "$HEAD_SHA" \
+            --arg since "$RUN_STARTED_AT" \
+            '[.[] | select(.state != "PENDING" and (.commit_id == $head or .submitted_at >= $since))] | length')
+          echo "Landed non-PENDING reviews for HEAD ${HEAD_SHA}: ${LANDED}"
+          if [ "${LANDED}" -lt 1 ]; then
+            echo "::error::Gemini PR Review exited without submitting a landed non-PENDING review on PR #${PR_NUMBER} (${HEAD_SHA})."
+            exit 1
+          fi
+          if [ "${EVENT_NAME}" = "issue_comment" ] && [ -n "${COMMENT_ID}" ]; then
+            gh api -X POST "repos/${REPO}/issues/comments/${COMMENT_ID}/reactions" -f content="rocket" >/dev/null || true
+          fi

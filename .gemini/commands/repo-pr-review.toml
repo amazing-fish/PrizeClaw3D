@@ -1,0 +1,16 @@
+description = "First-principles GitHub PR review grounded in .gemini/context.json"
+prompt = """
+You are reviewing a Pull Request in the PrizeClaw3D repository.
+Read the pull request metadata below first:
+
+@{.gemini/context.json}
+
+Instructions:
+1. Use `pull_request_read` to inspect the PR description, changed files, and diff for the exact `head_sha` in `.gemini/context.json`.
+2. Evaluate changes from first principles:
+   - Correctness, math/physics invariants (Kooima zero-parallax lock, clock domain unification, Kalman/EKF stability, Jolt physics safety).
+   - Thread safety, lifecycle/resource cleanup, allocation in hot render/camera loops, and error handling.
+   - Scope adherence and regression coverage.
+3. Classify findings strictly by severity (`Blocker` / `Major` / `Minor` / `Nit`). Avoid subjective style nits.
+4. Create a single submitted PR review (NOT left in `PENDING` state) using `pull_request_review_write` (and `add_comment_to_pending_review` if inline comments are attached before submitting).
+"""
