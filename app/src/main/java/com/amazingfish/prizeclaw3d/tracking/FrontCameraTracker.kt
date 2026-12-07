@@ -79,6 +79,7 @@ class FrontCameraTracker(
     private var cameraProvider: ProcessCameraProvider? = null
     private var faceLandmarker: FaceLandmarker? = null
     private var cameraExecutor: ExecutorService? = null
+    @Volatile
     private var activeDelegateName: String = "NONE"
 
     @Volatile
@@ -117,6 +118,39 @@ class FrontCameraTracker(
     }
 
     fun isFaceCalibrated(): Boolean = faceCalibrator.isCalibrated()
+
+    /** Runtime camera facts for the telemetry device header (Issue #6 quality loop). */
+    data class CameraRuntimeInfo(
+        val cameraId: String,
+        val cameraOffsetMeters: Vec3,
+        val cameraOffsetSource: String,
+        val aeTargetFpsRanges: List<String>,
+        val requestedAnalysisSize: String,
+        val actualAnalysisSize: String,
+        val delegate: String
+    )
+
+    @Volatile
+    private var actualAnalysisSize: String = "pending"
+
+    fun runtimeInfo(): CameraRuntimeInfo {
+        val profile = hardwareProfile
+        val override = cameraOffsetOverrideMeters
+        return CameraRuntimeInfo(
+            cameraId = profile?.cameraId ?: "n/a",
+            cameraOffsetMeters = override ?: profile?.cameraOffsetFromScreenCenterMeters ?: Vec3.ZERO,
+            cameraOffsetSource = when {
+                override != null -> "override"
+                profile == null -> "none"
+                profile.cameraOffsetFromLensPose -> "lens_pose"
+                else -> "fallback"
+            },
+            aeTargetFpsRanges = profile?.aeTargetFpsRanges ?: emptyList(),
+            requestedAnalysisSize = "${TARGET_ANALYSIS_SIZE.width}x${TARGET_ANALYSIS_SIZE.height}",
+            actualAnalysisSize = actualAnalysisSize,
+            delegate = activeDelegateName
+        )
+    }
 
     fun start(
         lifecycleOwner: LifecycleOwner,
@@ -370,6 +404,7 @@ class FrontCameraTracker(
             val height = imageProxy.height
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
             val sensorHwTs = imageProxy.imageInfo.timestamp
+            actualAnalysisSize = "${width}x${height}@${rotationDegrees}"
 
             val expMeta = exposureBySensorTs.remove(sensorHwTs)
             val exposureNs = expMeta?.exposureTimeNanos?.takeIf { it > 0L } ?: lastKnownExposureNanos
@@ -575,6 +610,7 @@ class FrontCameraTracker(
                 rayNoiseScale = solved.rayNoiseScale,
                 depthNoiseScale = solved.depthNoiseScale
             )
+            telemetry.quality.onCameraResult(meta.exposureMidpointBootNanos, resultBootNanos)
             telemetry.recordTrackingFrame(
                 timestampNanos = resultBootNanos,
                 usedForeshortening = solved.usedForeshorteningCompensation,

@@ -13,8 +13,13 @@ import kotlin.math.sqrt
  *  - Front-camera MediaPipe tracking FPS (target >= 30 fps)
  *  - Pipeline age (calibrated hardware exposure midpoint -> render timestamp)
  *  - Active single-eye / binocular / Edge-Hold regime, head yaw, and raw gyro OOSM rate
+ *
+ * Telemetry v2 metrics (per-stage latency, screen-space jitter, jank, face-loss, thermal) live in
+ * [quality]; see [QualityTelemetry].
  */
-class OpticalTelemetry {
+class OpticalTelemetry(
+    val quality: QualityTelemetry = QualityTelemetry()
+) {
 
     data class Snapshot(
         val eyeScreenMm: Vec3,
@@ -124,6 +129,7 @@ class OpticalTelemetry {
     fun resetJitterWindow() {
         eyeHead = 0
         eyeCount = 0
+        quality.resetJitterWindow()
     }
 
     @Synchronized

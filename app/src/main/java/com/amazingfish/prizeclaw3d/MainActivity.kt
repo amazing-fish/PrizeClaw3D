@@ -64,6 +64,9 @@ class MainActivity : AppCompatActivity() {
     private var cameraPermissionGranted = false
     private var initialized = false
     private var lastTraceStatus: String = ""
+    private var lastTraceFile: File? = null
+    private var hudTick = 0
+    private var deviceSummary: String = ""
 
     private val plushDisplayNames = arrayOf("Mochi Cat", "Lop Bunny", "Chubby Bear", "Pancake Whale")
 
@@ -143,6 +146,11 @@ class MainActivity : AppCompatActivity() {
             btnRecordTrace.setOnClickListener {
                 toggleTraceRecording()
             }
+            btnRecordTrace.setOnLongClickListener {
+                val f = lastTraceFile
+                if (f != null && f.exists()) shareTrace(f)
+                true
+            }
 
             btnToggleSim.setOnClickListener {
                 setTouchSimMode(!touchSimEnabled)
@@ -208,17 +216,21 @@ class MainActivity : AppCompatActivity() {
         val baseDir = getExternalFilesDir(null) ?: filesDir
         val traceDir = File(baseDir, "traces")
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val outFile = File(traceDir, "trace_$stamp.jsonl")
+        // JSONL content, `.txt` extension so it can be attached to GitHub Issues straight from a phone.
+        val model = android.os.Build.MODEL.replace(Regex("[^A-Za-z0-9]+"), "-").trim('-').take(24)
+        val outFile = File(traceDir, "trace_${stamp}_${model}.jsonl.txt")
         val started = trackerController.startTraceRecording(outFile) { summary, err ->
             mainHandler.post {
                 btnRecordTrace.setText(R.string.btn_record_trace)
                 if (summary != null) {
-                    lastTraceStatus = "Saved ${summary.file.name} (G:${summary.gyroCount} C:${summary.cameraCount})"
+                    lastTraceFile = summary.file
+                    lastTraceStatus = "Saved ${summary.file.name} (G:${summary.gyroCount} C:${summary.cameraCount} T:${summary.telemetryCount}) · long-press Rec to re-share"
                     android.widget.Toast.makeText(
                         this@MainActivity,
                         "Trace saved: ${summary.file.name}\n(gyro=${summary.gyroCount}, cam=${summary.cameraCount})",
                         android.widget.Toast.LENGTH_LONG
                     ).show()
+                    shareTrace(summary.file)
                 } else {
                     lastTraceStatus = "Trace error: ${err?.message}"
                     android.widget.Toast.makeText(
@@ -236,6 +248,27 @@ class MainActivity : AppCompatActivity() {
                 "Recording 15s raw VIO trace...",
                 android.widget.Toast.LENGTH_SHORT
             ).show()
+        }
+    }
+
+    /** Opens the Android share sheet for a recorded trace (FileProvider URI, no adb needed). */
+    private fun shareTrace(file: File) {
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                file
+            )
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                putExtra(android.content.Intent.EXTRA_SUBJECT, "PrizeClaw3D trace ${file.name}")
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(android.content.Intent.createChooser(send, "Share trace ${file.name}"))
+        } catch (t: Throwable) {
+            android.util.Log.w("PrizeClaw3D", "Trace share failed", t)
+            android.widget.Toast.makeText(this, "Share failed: ${t.message}", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -334,11 +367,24 @@ class MainActivity : AppCompatActivity() {
             btnRecordTrace.setText(R.string.btn_record_trace)
         }
 
+        // Thermal poll at ~1 Hz runs even with the HUD hidden so trace `tel`/`summary` stay populated.
+        if (hudTick % 10 == 0) {
+            trackerController.telemetry.quality.setThermalStatus(
+                com.amazingfish.prizeclaw3d.telemetry.DeviceInfoCollector.thermalStatusName(this)
+            )
+        }
+        val refreshDeviceSummary = hudTick % 30 == 0
+        hudTick++
+
         if (!hudVisible) return
+        if (refreshDeviceSummary || deviceSummary.isEmpty()) {
+            deviceSummary = trackerController.deviceInfo()?.hudSummary() ?: ""
+        }
         val snap = trackerController.telemetry.snapshot(nowNanos)
+        val q = trackerController.telemetry.quality.snapshot(nowNanos)
         val spec = filamentRenderer.screenSpec
         val jitterOk = if (snap.jitter10sRmsMm < 1.2f) "PASS" else "HIGH"
-        val p99Ok = if (snap.renderP99Ms <= 16.6f || snap.renderP99Ms == 0f) "PASS" else "OVER"
+        val p99Ok = if (snap.renderP99Ms <= q.p99PassThresholdMs || snap.renderP99Ms == 0f) "PASS" else "OVER"
         val modeTag = when (snap.trackingMode) {
             EyeTrackingMode.BINOCULAR -> "BINOC"
             EyeTrackingMode.SINGLE_EYE_LEFT -> "1EYE-L"
@@ -354,13 +400,27 @@ class MainActivity : AppCompatActivity() {
         }
         val traceSuffix = if (lastTraceStatus.isNotEmpty()) "\nTrace  : $lastTraceStatus" else ""
         val opticsSuffix = "\nOptics : ${filamentRenderer.projectionMode.hudLabel}"
+        val scrJitOk = if (q.probeBackJitterPx <= com.amazingfish.prizeclaw3d.telemetry.QualityTelemetry.SCREEN_JITTER_PASS_PX) "PASS" else "HIGH"
+        val qualitySuffix = String.format(
+            Locale.US,
+            "\nM2P    : p50 %.0f / p95 %.0f ms (n=%d)" +
+                "\nStages : exp→res %.0f | res→smp %.0f | smp→pres %.0f ms" +
+                "\nScrJit : mid %.2f / back %.2f px [%s]" +
+                "\nFrames : jank %d/%d @%.0fHz | FaceLoss %.0f%% | Therm %s" +
+                "\nDevice : %s",
+            q.m2pP50Ms, q.m2pP95Ms, q.latencySamples,
+            q.e2rP50Ms, q.r2sP50Ms, q.s2pP50Ms,
+            q.probeMidJitterPx, q.probeBackJitterPx, scrJitOk,
+            q.jankCount, q.frameCount, q.refreshHz, q.faceLossRatio * 100f, q.thermal,
+            deviceSummary.ifEmpty { "..." }
+        )
 
         hudText.text = String.format(
             Locale.US,
             "Track  : %s (%s) | Yaw:%+4.1f°\n" +
                 "Gyro   : %s | MP:%s | FCal:%s\n" +
                 "Eye(mm): X=%+5.1f Y=%+5.1f Z=%5.1f\n" +
-                "Jitter : %.2f mm (%.1fs) [%s]\n" +
+                "EyeJit : %.2f mm (%.1fs) [%s]\n" +
                 "Render : %.1f fps | P99=%.2fms [%s]\n" +
                 "CamFPS : %.1f fps | ExpLag=%.1fms\n" +
                 "Calib  : %.1fx%.1fmm (%s)%s",
@@ -384,7 +444,7 @@ class MainActivity : AppCompatActivity() {
             spec.widthMeters * 1000.0,
             spec.heightMeters * 1000.0,
             if (snap.calibratedFromLensIntrinsic) "LENS" else "PHYS",
-            opticsSuffix + traceSuffix
+            opticsSuffix + qualitySuffix + traceSuffix
         )
     }
 

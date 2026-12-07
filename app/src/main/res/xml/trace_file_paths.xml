@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- getExternalFilesDir(null)/traces (primary location) -->
+    <external-files-path
+        name="traces"
+        path="traces/" />
+    <!-- filesDir/traces (fallback when external files dir is unavailable) -->
+    <files-path
+        name="traces_internal"
+        path="traces/" />
+</paths>
