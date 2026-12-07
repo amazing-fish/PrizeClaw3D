@@ -99,6 +99,7 @@ class MainActivity : AppCompatActivity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             setContentView(R.layout.activity_main)
             hideSystemBars()
+            requestHighestRefreshRate()
 
             surfaceView = findViewById(R.id.filamentSurfaceView)
             hudCard = findViewById(R.id.telemetryHudCard)
@@ -404,11 +405,13 @@ class MainActivity : AppCompatActivity() {
         val qualitySuffix = String.format(
             Locale.US,
             "\nM2P    : p50 %.0f / p95 %.0f ms (n=%d)" +
+                "\nPred   : horizon %.0f ms | residual≈%.0f ms" +
                 "\nStages : exp→res %.0f | res→smp %.0f | smp→pres %.0f ms" +
                 "\nScrJit : mid %.2f / back %.2f px [%s]" +
                 "\nFrames : jank %d/%d @%.0fHz | FaceLoss %.0f%% | Therm %s" +
                 "\nDevice : %s",
             q.m2pP50Ms, q.m2pP95Ms, q.latencySamples,
+            q.horizonP50Ms, q.m2pP50Ms - q.horizonP50Ms,
             q.e2rP50Ms, q.r2sP50Ms, q.s2pP50Ms,
             q.probeMidJitterPx, q.probeBackJitterPx, scrJitOk,
             q.jankCount, q.frameCount, q.refreshHz, q.faceLossRatio * 100f, q.thermal,
@@ -453,6 +456,32 @@ class MainActivity : AppCompatActivity() {
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    /**
+     * Issue #7: a 90/120 Hz panel halves the vsync + compositor share of motion-to-photon latency.
+     * Many OEMs keep apps at 60 Hz unless a mode is requested, so pick the highest refresh mode
+     * at the current physical resolution (never switches resolution).
+     */
+    private fun requestHighestRefreshRate() {
+        try {
+            @Suppress("DEPRECATION")
+            val display = windowManager.defaultDisplay ?: return
+            val current = display.mode
+            val best = display.supportedModes
+                .filter {
+                    it.physicalWidth == current.physicalWidth &&
+                        it.physicalHeight == current.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate } ?: return
+            if (window.attributes.preferredDisplayModeId != best.modeId) {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = best.modeId
+                window.attributes = lp
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("PrizeClaw3D", "High refresh request failed", e)
+        }
     }
 
     private companion object {

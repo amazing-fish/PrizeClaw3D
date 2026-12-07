@@ -247,8 +247,16 @@ class FilamentRenderer(
             lastWonPlushIndex = physics.lastWonPlushIndex()
         )
 
-        // 2. Sample 1-Euro + gyro-predicted physical 3D eye coordinate (meters, screen center).
-        val fused = trackerController.sampleEyeForRender(nowNanos)
+        // 2. Sample the gyro-predicted physical 3D eye (meters, screen center). Head translation is
+        //    predicted to the estimated photon time (vsync + 2 periods, same model as telemetry's
+        //    present estimate) so camera + display pipeline lag is compensated (Issue #7).
+        if (refreshPollCountdown-- <= 0) {
+            refreshPollCountdown = 60
+            surfaceView.display?.refreshRate?.let { if (it >= 10f) cachedRefreshHz = it }
+        }
+        val vsyncNanos = FramePacing.vsyncPeriodNanos(cachedRefreshHz)
+        val photonLeadNanos = (frameTimeNanos + 2L * vsyncNanos - System.nanoTime()).coerceAtLeast(0L)
+        val fused = trackerController.sampleEyeForRender(nowNanos, photonLeadNanos)
 
         // 3. Compute exact Robert Kooima off-axis projection for the selected optical style.
         // PHYSICAL_WINDOW (default): virtual eye = physical eye * aperture scale (orthoscopic, Issue #7).
@@ -293,10 +301,7 @@ class FilamentRenderer(
         val bootAfter = SystemClock.elapsedRealtimeNanos()
         monoToBootClock.observe(bootBefore, mono, bootAfter)
 
-        if (refreshPollCountdown-- <= 0) {
-            refreshPollCountdown = 60
-            surfaceView.display?.refreshRate?.let { if (it >= 10f) cachedRefreshHz = it }
-        }
+        // Refresh rate is polled in doFrame() before eye sampling; reuse the cached value here.
         val vsyncNanos = FramePacing.vsyncPeriodNanos(cachedRefreshHz)
         val intervalNanos = if (lastVsyncMonoNanos != 0L) frameTimeNanos - lastVsyncMonoNanos else 0L
         lastVsyncMonoNanos = frameTimeNanos
@@ -317,7 +322,8 @@ class FilamentRenderer(
             probeBackX = probePx[2],
             probeBackY = probePx[3],
             tracking = fused.state == HeadPoseFusion.TrackingState.TRACKING,
-            stateName = fused.state.name
+            stateName = fused.state.name,
+            predictionHorizonMs = fused.predictionHorizonMs
         )
         val recorder = trackerController.traceRecorder
         if (recorder.isRecording()) recorder.recordFrameTelemetry(sample)

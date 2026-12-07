@@ -8,6 +8,7 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.SystemClock
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
@@ -127,11 +128,16 @@ class FrontCameraTracker(
         val aeTargetFpsRanges: List<String>,
         val requestedAnalysisSize: String,
         val actualAnalysisSize: String,
-        val delegate: String
+        val delegate: String,
+        /** AE target fps range requested by [AeFpsRangePicker] ("default" = HAL default). */
+        val aeSelectedRange: String = "default"
     )
 
     @Volatile
     private var actualAnalysisSize: String = "pending"
+
+    @Volatile
+    private var aeSelectedRange: String = "default"
 
     fun runtimeInfo(): CameraRuntimeInfo {
         val profile = hardwareProfile
@@ -148,7 +154,8 @@ class FrontCameraTracker(
             aeTargetFpsRanges = profile?.aeTargetFpsRanges ?: emptyList(),
             requestedAnalysisSize = "${TARGET_ANALYSIS_SIZE.width}x${TARGET_ANALYSIS_SIZE.height}",
             actualAnalysisSize = actualAnalysisSize,
-            delegate = activeDelegateName
+            delegate = activeDelegateName,
+            aeSelectedRange = aeSelectedRange
         )
     }
 
@@ -276,7 +283,20 @@ class FrontCameraTracker(
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
 
-        Camera2Interop.Extender(analysisBuilder).setSessionCaptureCallback(
+        val interop = Camera2Interop.Extender(analysisBuilder)
+        // Issue #7: lock AE to >= 30 fps so dim indoor light cannot stretch exposure to ~66 ms
+        // (which adds both frame-interval and exposure-midpoint latency to head tracking).
+        val aeRange = AeFpsRangePicker.pick(hardwareProfile?.aeTargetFpsRanges ?: emptyList())
+        if (aeRange != null) {
+            interop.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                Range(aeRange.lower, aeRange.upper)
+            )
+            aeSelectedRange = aeRange.toString()
+        } else {
+            aeSelectedRange = "default"
+        }
+        interop.setSessionCaptureCallback(
             object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(
                     session: CameraCaptureSession,
