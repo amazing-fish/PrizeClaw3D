@@ -29,8 +29,41 @@ class HeadPoseFusion(
     private val edgeHoldSeconds: Float = 2.00f,
     private val degradeTimeConstantSeconds: Float = 0.90f,
     private val reacquireBlendSeconds: Float = 0.26f,
-    private val maxParallaxAngleDeg: Float = 56f
+    private val maxParallaxAngleDeg: Float = 56f,
+    private val tuning: PredictionTuning = PredictionTuning()
 ) {
+
+    /**
+     * Photon-time prediction tuning (Issue #7 P1). Exposed so trace replays / unit tests can A/B
+     * parameter sets against the same input; [LEGACY_V051] reproduces the v0.5.1 behaviour.
+     *
+     * @property baseHorizonSec linear lookahead for a still head (no velocity-noise amplification).
+     * @property maxHorizonSec cap on the motion-gated lookahead measured from the camera exposure.
+     * @property maxPhotonLeadSec cap on the render→photon lead accepted from the renderer.
+     * @property motionConfLowRadPerSec / motionConfHighRadPerSec smoothstep ramp on the Kalman
+     *   ray-angle speed (0.04 rad/s ≈ 18 mm/s at 45 cm, 0.20 rad/s ≈ 90 mm/s).
+     * @property smoothStillSec / smoothMovingSec critically-damped spring smooth time.
+     * @property smoothLagCompensation fraction of the spring's ramp lag (= smoothTime × v) that is
+     *   pre-compensated by extending the lookahead while moving (0 = none).
+     */
+    data class PredictionTuning(
+        val baseHorizonSec: Float = 0.018f,
+        val maxHorizonSec: Float = 0.100f,
+        val maxPhotonLeadSec: Float = 0.060f,
+        val motionConfLowRadPerSec: Float = 0.04f,
+        val motionConfHighRadPerSec: Float = 0.20f,
+        val smoothStillSec: Float = 0.048f,
+        val smoothMovingSec: Float = 0.018f,
+        val smoothLagCompensation: Float = 0f
+    ) {
+        companion object {
+            val LEGACY_V051 = PredictionTuning(
+                maxHorizonSec = 0.018f,
+                maxPhotonLeadSec = 0f,
+                smoothMovingSec = 0.032f
+            )
+        }
+    }
 
     enum class TrackingState {
         TRACKING,
@@ -48,7 +81,12 @@ class HeadPoseFusion(
         val gyroPredicted: Boolean,
         val trackingMode: EyeTrackingMode = EyeTrackingMode.BINOCULAR,
         val yawDeg: Float = 0f,
-        val oosmGyroActive: Boolean = false
+        val oosmGyroActive: Boolean = false,
+        /**
+         * Translation prediction horizon actually applied, measured from the camera exposure
+         * midpoint (ms). Effective residual head-translation latency ≈ motion-to-photon − this.
+         */
+        val predictionHorizonMs: Float = 0f
     )
 
     /**
@@ -248,6 +286,31 @@ class HeadPoseFusion(
     // Minimum fraction of the exposure→render window that buffered raw gyro must cover.
     private val minRawGyroCoverage = 0.85f
 
+    // Photon-time prediction (Issue #7 P1): see [PredictionTuning].
+    private val baseLinearHorizonSec = tuning.baseHorizonSec
+    private val maxAdaptiveHorizonSec = maxOf(tuning.maxHorizonSec, tuning.baseHorizonSec)
+    private val maxPhotonLeadSec = tuning.maxPhotonLeadSec.coerceAtLeast(0f)
+    private val motionConfLowRadPerSec = tuning.motionConfLowRadPerSec
+    private val motionConfHighRadPerSec = maxOf(tuning.motionConfHighRadPerSec, tuning.motionConfLowRadPerSec + 1e-3f)
+    private val smoothTimeStillSec = tuning.smoothStillSec
+    private val smoothTimeMovingSec = tuning.smoothMovingSec
+    private val smoothLagCompensation = tuning.smoothLagCompensation.coerceIn(0f, 1f)
+
+    private fun motionPredictionConfidence(raySpeedRadPerSec: Float): Float {
+        if (!raySpeedRadPerSec.isFinite() || raySpeedRadPerSec <= motionConfLowRadPerSec) return 0f
+        if (raySpeedRadPerSec >= motionConfHighRadPerSec) return 1f
+        val u = (raySpeedRadPerSec - motionConfLowRadPerSec) / (motionConfHighRadPerSec - motionConfLowRadPerSec)
+        return u * u * (3f - 2f * u)
+    }
+
+    /** Mirrors [ScalarCvKalman.extrapolate]'s effective time-ahead for telemetry. */
+    private fun effectiveHorizonSec(dtAheadSec: Float, linearHorizonSec: Float, tailTauSec: Float): Float {
+        if (dtAheadSec <= 0f) return 0f
+        if (dtAheadSec <= linearHorizonSec) return dtAheadSec
+        val excess = dtAheadSec - linearHorizonSec
+        return linearHorizonSec + tailTauSec * (1f - exp((-excess / tailTauSec).toDouble()).toFloat())
+    }
+
     private var manualOverrideEye: Vec3? = null
 
     init {
@@ -421,11 +484,17 @@ class HeadPoseFusion(
     /**
      * Samples the OOSM gyro-reintegrated, critically-damped 3D eye pose for the current
      * 60fps/120fps render frame at `[renderTimestampNanos]` (`CLOCK_BOOTTIME`).
+     *
+     * @param photonLeadNanos expected delay from [renderTimestampNanos] until this frame's photons
+     *   reach the display (vsync timestamp + pipeline depth − now). Head translation is predicted
+     *   to that instant when motion is confidently detected; still heads keep the short bounded
+     *   horizon so landmark noise is never amplified.
      */
     @Synchronized
     fun sampleForRender(
         renderTimestampNanos: Long,
-        latestDeviceQuat: Quat? = null
+        latestDeviceQuat: Quat? = null,
+        photonLeadNanos: Long = 0L
     ): FusedEyeState {
         manualOverrideEye?.let { manual ->
             currentRenderedEyeScreen = manual
@@ -478,18 +547,33 @@ class HeadPoseFusion(
             state = TrackingState.EDGE_HOLD
         }
 
-        // 1. Bounded head-only velocity lookahead (max 18ms + 8ms tail) prevents 30Hz overshoot
-        //    and velocity-noise amplification while bridging camera frame steps smoothly.
+        // 1. Motion-gated photon-time lookahead. Still heads keep the bounded 18ms + 8ms tail
+        //    (no velocity-noise amplification); confidently moving heads extrapolate linearly up
+        //    to the expected photon time (capped), removing most camera + display pipeline lag.
         val inEdgeHold = state == TrackingState.EDGE_HOLD || state == TrackingState.OCCLUSION_HOLD
+        val photonLeadSec = (photonLeadNanos * 1e-9f).coerceIn(0f, maxPhotonLeadSec)
+        val ageToPhotonSec = camAgeSec + photonLeadSec
+        val motionConf = motionPredictionConfidence(hypot(kfRx.v.toDouble(), kfRy.v.toDouble()).toFloat())
+        val lagCompSec = motionConf * smoothLagCompensation * smoothTimeMovingSec
+        val adaptiveHorizonSec = baseLinearHorizonSec +
+            motionConf * (minOf(ageToPhotonSec + lagCompSec, maxAdaptiveHorizonSec) - baseLinearHorizonSec)
+                .coerceAtLeast(0f)
+        val lookaheadSec = if (lagCompSec > 0f) minOf(ageToPhotonSec + lagCompSec, maxAdaptiveHorizonSec)
+            .coerceAtLeast(ageToPhotonSec) else ageToPhotonSec
         val rxExtrapolated = if (inEdgeHold) {
             kfRx.extrapolate(camAgeSec, linearHorizonSec = 0.0f, tailTauSec = 0.015f)
         } else {
-            kfRx.extrapolate(camAgeSec, linearHorizonSec = 0.018f, tailTauSec = 0.008f)
+            kfRx.extrapolate(lookaheadSec, linearHorizonSec = adaptiveHorizonSec, tailTauSec = 0.008f)
         }
         val ryExtrapolated = if (inEdgeHold) {
             kfRy.extrapolate(camAgeSec, linearHorizonSec = 0.0f, tailTauSec = 0.015f)
         } else {
-            kfRy.extrapolate(camAgeSec, linearHorizonSec = 0.018f, tailTauSec = 0.008f)
+            kfRy.extrapolate(lookaheadSec, linearHorizonSec = adaptiveHorizonSec, tailTauSec = 0.008f)
+        }
+        val predictionHorizonMs = if (inEdgeHold) {
+            0f
+        } else {
+            effectiveHorizonSec(lookaheadSec, adaptiveHorizonSec, 0.008f) * 1000f
         }
         // Zero forward velocity extrapolation on inverse depth so monocular Z jitter stays silent.
         val invZExtrapolated = kfInvZ.x.coerceIn(1f / 0.90f, 1f / 0.22f)
@@ -583,8 +667,9 @@ class HeadPoseFusion(
             (headSpeed / 0.25f).coerceIn(0f, 1f),
             recentMotionActivity
         )
-        // Critically-damped spring smooth time: 48ms still -> 32ms fast head motion (never 5ms!).
-        val smoothTimeSec = 0.048f - 0.016f * moveFactor
+        // Critically-damped spring smooth time: 48ms still -> 18ms fast head motion. Ramp lag of a
+        // critically-damped spring equals smoothTime * velocity, so moving heads shed ~14ms vs v0.5.
+        val smoothTimeSec = smoothTimeStillSec - (smoothTimeStillSec - smoothTimeMovingSec) * moveFactor
 
         val targetEye: Vec3 = when (state) {
             TrackingState.TRACKING -> {
@@ -642,7 +727,8 @@ class HeadPoseFusion(
             gyroPredicted = gyroPredicted,
             trackingMode = lastTrackingMode,
             yawDeg = lastYawDeg,
-            oosmGyroActive = oosmGyroActive
+            oosmGyroActive = oosmGyroActive,
+            predictionHorizonMs = predictionHorizonMs
         )
     }
 

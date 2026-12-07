@@ -33,7 +33,9 @@ data class DeviceInfo(
     val requestedAnalysisSize: String,
     val actualAnalysisSize: String,
     val mediaPipeDelegate: String,
-    val thermal: String
+    val thermal: String,
+    /** AE target fps range actually requested (Issue #7), "default" if left to the HAL. */
+    val aeSelectedRange: String = "default"
 ) {
     fun toHeaderJson(schema: String = "prizeclaw-trace/2"): String {
         fun f(v: Float, d: Int = 2) = if (v.isFinite()) String.format(Locale.US, "%.${d}f", v) else "null"
@@ -60,6 +62,7 @@ data class DeviceInfo(
             .append(cameraOffsetMm.joinToString(",") { f(it, 2) }).append(']')
         sb.append(",\"cam_off_src\":").append(q(cameraOffsetSource))
         sb.append(",\"ae_fps\":[").append(aeTargetFpsRanges.joinToString(",") { q(it) }).append(']')
+        sb.append(",\"ae_sel\":").append(q(aeSelectedRange))
         sb.append(",\"ana_req\":").append(q(requestedAnalysisSize))
         sb.append(",\"ana_act\":").append(q(actualAnalysisSize))
         sb.append(",\"mp\":").append(q(mediaPipeDelegate))
@@ -71,7 +74,7 @@ data class DeviceInfo(
     /** Compact one-line HUD summary. */
     fun hudSummary(): String = String.format(
         Locale.US,
-        "%s %s A%d | %.0f/%.0fHz | %.1fx%.1fmm | cam%s %s | %s %s",
+        "%s %s A%d | %.0f/%.0fHz | %.1fx%.1fmm | cam%s %s AE%s | %s %s",
         manufacturer,
         model,
         sdkInt,
@@ -81,6 +84,7 @@ data class DeviceInfo(
         screenHeightMm,
         cameraId,
         cameraOffsetSource,
+        aeSelectedRange,
         actualAnalysisSize,
         mediaPipeDelegate
     )

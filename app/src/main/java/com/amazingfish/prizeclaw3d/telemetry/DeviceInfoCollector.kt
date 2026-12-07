@@ -81,6 +81,7 @@ object DeviceInfoCollector {
             cameraOffsetMm = if (off != null) floatArrayOf(off.x * 1000f, off.y * 1000f, off.z * 1000f) else floatArrayOf(),
             cameraOffsetSource = camera?.cameraOffsetSource ?: "none",
             aeTargetFpsRanges = camera?.aeTargetFpsRanges ?: emptyList(),
+            aeSelectedRange = camera?.aeSelectedRange ?: "default",
             requestedAnalysisSize = camera?.requestedAnalysisSize ?: "n/a",
             actualAnalysisSize = camera?.actualAnalysisSize ?: "n/a",
             mediaPipeDelegate = camera?.delegate ?: "n/a",

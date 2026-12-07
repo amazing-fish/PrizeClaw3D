@@ -51,6 +51,7 @@ class QualityTelemetry(
             sb.append(",\"trk\":").append(if (s.tracking) 1 else 0)
             sb.append(",\"st\":").append(JsonText.quote(s.stateName))
             sb.append(",\"th\":").append(JsonText.quote(s.thermal))
+            sb.append(",\"ph\":").append(num(s.predictionHorizonMs, 1))
             sb.append('}')
             return sb.toString()
         }
@@ -64,6 +65,7 @@ class QualityTelemetry(
             sb.append(",\"r2s_p50\":").append(num(q.r2sP50Ms)).append(",\"r2s_p95\":").append(num(q.r2sP95Ms))
             sb.append(",\"s2p_p50\":").append(num(q.s2pP50Ms)).append(",\"s2p_p95\":").append(num(q.s2pP95Ms))
             sb.append(",\"lat_n\":").append(q.latencySamples)
+            sb.append(",\"ph_p50\":").append(num(q.horizonP50Ms, 1))
             sb.append(",\"scr_jit_mid_px\":").append(num(q.probeMidJitterPx, 3))
             sb.append(",\"scr_jit_back_px\":").append(num(q.probeBackJitterPx, 3))
             sb.append(",\"jank\":").append(q.jankCount).append(",\"frames\":").append(q.frameCount)
@@ -105,7 +107,9 @@ class QualityTelemetry(
         val probeBackResidualPx: Float,
         val tracking: Boolean,
         val stateName: String,
-        val thermal: String
+        val thermal: String,
+        /** Effective head-translation lookahead from the camera exposure (ms, Issue #7). */
+        val predictionHorizonMs: Float = Float.NaN
     )
 
     data class Snapshot(
@@ -128,7 +132,9 @@ class QualityTelemetry(
         val jankThresholdMs: Float,
         val p99PassThresholdMs: Float,
         val faceLossRatio: Float,
-        val thermal: String
+        val thermal: String,
+        /** Median effective prediction horizon over fresh camera results (ms). */
+        val horizonP50Ms: Float = Float.NaN
     )
 
     private val latencyCapacity = 512
@@ -138,6 +144,7 @@ class QualityTelemetry(
     private val e2rWin = TimedSampleWindow(latencyCapacity, windowNanos)
     private val r2sWin = TimedSampleWindow(latencyCapacity, windowNanos)
     private val s2pWin = TimedSampleWindow(latencyCapacity, windowNanos)
+    private val horizonWin = TimedSampleWindow(latencyCapacity, windowNanos)
     private val intervalWin = TimedSampleWindow(frameCapacity, windowNanos)
     private val probeMid = EmaHighPassJitter(windowNanos = windowNanos, capacity = frameCapacity)
     private val probeBack = EmaHighPassJitter(windowNanos = windowNanos, capacity = frameCapacity)
@@ -177,6 +184,7 @@ class QualityTelemetry(
      * @param frameIntervalNanos vsync-timestamp delta to the previous frame (<= 0 if unknown).
      * @param displayRefreshHz current display refresh rate.
      * @param probeMidPx / probeBackPx screen-space pixel positions of the probes (NaN if unavailable).
+     * @param predictionHorizonMs effective lookahead used by fusion for this frame (NaN if unknown).
      */
     @Synchronized
     fun onFrame(
@@ -189,7 +197,8 @@ class QualityTelemetry(
         probeBackX: Float,
         probeBackY: Float,
         tracking: Boolean,
-        stateName: String
+        stateName: String,
+        predictionHorizonMs: Float = Float.NaN
     ): FrameSample {
         if (displayRefreshHz.isFinite() && displayRefreshHz >= 10f) refreshHz = displayRefreshHz
         val vsyncNanos = FramePacing.vsyncPeriodNanos(refreshHz)
@@ -222,6 +231,7 @@ class QualityTelemetry(
                     s2pWin.add(renderBootNanos, s2p)
                     m2pWin.add(renderBootNanos, m2p)
                 }
+                if (predictionHorizonMs.isFinite()) horizonWin.add(renderBootNanos, predictionHorizonMs)
             }
         }
 
@@ -248,7 +258,8 @@ class QualityTelemetry(
             probeBackResidualPx = probeBack.lastResidual,
             tracking = tracking,
             stateName = stateName,
-            thermal = thermal
+            thermal = thermal,
+            predictionHorizonMs = predictionHorizonMs
         )
     }
 
@@ -276,7 +287,8 @@ class QualityTelemetry(
             jankThresholdMs = jankThrMs,
             p99PassThresholdMs = FramePacing.p99PassThresholdMs(refreshHz),
             faceLossRatio = faceLoss.fraction(nowNanos),
-            thermal = thermal
+            thermal = thermal,
+            horizonP50Ms = horizonWin.percentile(nowNanos, 0.50)
         )
     }
 }

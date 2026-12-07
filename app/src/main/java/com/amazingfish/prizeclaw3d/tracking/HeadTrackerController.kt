@@ -134,8 +134,12 @@ class HeadTrackerController(
         traceRecorder.stopAndFlushAsync()
     }
 
-    fun sampleEyeForRender(renderTimestampNanos: Long): HeadPoseFusion.FusedEyeState {
-        val fused = fusion.sampleForRender(renderTimestampNanos, gyroBuffer.latest())
+    /**
+     * @param photonLeadNanos expected time from [renderTimestampNanos] until this frame is lit on
+     *   the panel (Issue #7 photon-time prediction). 0 keeps the legacy "predict to now" behaviour.
+     */
+    fun sampleEyeForRender(renderTimestampNanos: Long, photonLeadNanos: Long = 0L): HeadPoseFusion.FusedEyeState {
+        val fused = fusion.sampleForRender(renderTimestampNanos, gyroBuffer.latest(), photonLeadNanos)
         telemetry.recordRenderFrame(renderTimestampNanos, fused)
         if (traceRecorder.isRecording()) {
             traceRecorder.recordRender(renderTimestampNanos, fused.eyeScreenMeters, fused.state.name)
