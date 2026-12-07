@@ -80,17 +80,13 @@ object EyePositionSolver {
             return null
         }
 
-        // Compute depth Z_c with optional head-yaw foreshortening compensation.
+        // Compute depth Z_c with exact projective head-yaw foreshortening compensation,
+        // safely bounded to [0.68, 1.15] so noisy mobile face-matrix frames cannot spike depth.
         var usedForeshortening = false
         var zCam: Float
 
         val eyeUnitAxis = extractInterOcularUnitVector(faceTransformColumnMajor4x4)
         if (eyeUnitAxis != null) {
-            // In image space, P_R - P_L = IPD * u_eye.
-            // Perspective projection yields:
-            //   Z * (r_R,xy - r_L,xy) ≈ IPD * (u_eye,xy - u_eye,z * r_mid,xy)
-            // Note: MediaPipe's canonical face transform uses Y-up, -Z-forward; convert to
-            // image-down (+v), +Z-depth frame: ux_img = ux, uy_img = -uy, uz_img = -uz.
             val uxImg = if (imageHorizontallyMirrored) -eyeUnitAxis.x else eyeUnitAxis.x
             val uyImg = -eyeUnitAxis.y
             val uzImg = -eyeUnitAxis.z
@@ -99,10 +95,10 @@ object EyePositionSolver {
             val by = ipdMeters * (uyImg - uzImg * ryMid)
             val bNorm = hypot(bx.toDouble(), by.toDouble()).toFloat()
 
-            // Guard against extreme profile (> 60° yaw) where projected IPD collapses.
             val projectedRatio = bNorm / ipdMeters
             if (projectedRatio > 0.45f) {
-                zCam = bNorm / raySpan
+                val safeRatio = projectedRatio.coerceIn(0.55f, 1.15f)
+                zCam = (ipdMeters * safeRatio) / raySpan
                 usedForeshortening = true
             } else {
                 zCam = ipdMeters / raySpan

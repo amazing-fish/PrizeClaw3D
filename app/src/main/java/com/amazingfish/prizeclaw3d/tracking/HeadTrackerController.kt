@@ -61,6 +61,10 @@ class HeadTrackerController(
         cameraTracker.setCameraOffsetMeters(offsetMeters)
     }
 
+    fun setMirrorHorizontalX(mirror: Boolean) {
+        cameraTracker.mirrorHorizontalX = mirror
+    }
+
     fun sampleEyeForRender(renderTimestampNanos: Long): HeadPoseFusion.FusedEyeState {
         val fused = fusion.sampleForRender(renderTimestampNanos, gyroBuffer.latest())
         telemetry.recordRenderFrame(renderTimestampNanos, fused)
@@ -78,7 +82,10 @@ class HeadTrackerController(
                 z = tmpQuatWxyz[3],
                 w = tmpQuatWxyz[0]
             )
-            gyroBuffer.push(event.timestamp, q)
+            // Always use elapsedRealtimeNanos() so IMU, CameraX, and Choreographer share
+            // the exact same clock domain even on Xiaomi/Qualcomm ROMs where Sensor/Camera
+            // hardware timestamps use CLOCK_MONOTONIC instead of CLOCK_BOOTTIME.
+            gyroBuffer.push(android.os.SystemClock.elapsedRealtimeNanos(), q)
         }
     }
 

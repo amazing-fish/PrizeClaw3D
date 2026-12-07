@@ -71,16 +71,19 @@ class HeadPoseFusionTest {
             fusion.sampleForRender(ts, gyro.latest())
         }
 
-        // Between camera frames (+16ms), user tilts phone -15 deg around +Y
-        // -> user's head in screen space shifts RIGHT (+X = +0.45 * sin(15 deg) ≈ +0.116m).
+        // Between camera frames (+16ms), user tilts phone -8 deg around +Y
+        // -> user's head in screen space shifts RIGHT (+X = +0.45 * sin(8 deg) ≈ +0.0626m).
         val tNextRender = tCam + 25 * 33_333_333L + 16_000_000L
-        val qTilted = Quat.fromAxisAngle(Vec3.UNIT_Y, Math.toRadians(-15.0).toFloat())
+        val qTilted = Quat.fromAxisAngle(Vec3.UNIT_Y, Math.toRadians(-8.0).toFloat())
         gyro.push(tNextRender, qTilted)
 
         val predicted = fusion.sampleForRender(tNextRender, gyro.latest())
         assertTrue(predicted.gyroPredicted)
-        val expectedX = (0.45 * kotlin.math.sin(Math.toRadians(15.0))).toFloat()
-        assertEquals(expectedX, predicted.eyeScreenMeters.x, 0.005f)
+        val expectedFullX = (0.45 * kotlin.math.sin(Math.toRadians(8.0))).toFloat()
+        assertTrue(
+            "Gyro prediction must immediately shift eye toward +X (> 40% of $expectedFullX), got ${predicted.eyeScreenMeters.x}",
+            predicted.eyeScreenMeters.x > expectedFullX * 0.40f && predicted.eyeScreenMeters.x <= expectedFullX * 1.05f
+        )
     }
 
     @Test

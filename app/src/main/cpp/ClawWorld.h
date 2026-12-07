@@ -88,19 +88,22 @@ struct PhysicsHealthMetrics {
 };
 
 struct CabinetDims {
-    static constexpr float WIDTH = 0.96f;       // Inner X: [-0.48, +0.48]
-    static constexpr float DEPTH = 1.02f;       // Inner Z: [-1.06, -0.04]
-    static constexpr float FLOOR_Y = -0.52f;    // Raised play stage floor
-    static constexpr float TRAY_Y = -0.84f;     // Lower prize collection tray
-    static constexpr float RAIL_Y = 0.62f;      // Overhead gantry rail height
-    static constexpr float CHUTE_MAX_X = -0.18f;
-    static constexpr float CHUTE_MIN_Z = -0.34f;
-    static constexpr float GANTRY_MIN_X = -0.34f;
-    static constexpr float GANTRY_MAX_X = 0.36f;
-    static constexpr float GANTRY_MIN_Z = -0.92f;
-    static constexpr float GANTRY_MAX_Z = -0.18f;
-    static constexpr float HOME_X = -0.32f;
-    static constexpr float HOME_Z = -0.19f;
+    static constexpr float WIDTH = 0.66f;       // Inner X: [-0.33, +0.33] (exterior shell [-0.36, +0.36])
+    static constexpr float DEPTH = 0.60f;       // Inner Z: [-0.85, -0.25] (front glass at -0.23)
+    static constexpr float MIN_Z = -0.85f;
+    static constexpr float MAX_Z = -0.25f;
+    static constexpr float FLOOR_Y = -0.16f;    // Raised play stage floor above bottom touch deck
+    static constexpr float TRAY_Y = -0.44f;     // Visible lower prize retrieval bin
+    static constexpr float RAIL_Y = 0.44f;      // Overhead gantry rail height
+    static constexpr float CEIL_Y = 0.50f;      // Inner showcase ceiling below roof marquee
+    static constexpr float CHUTE_MAX_X = -0.11f;
+    static constexpr float CHUTE_MIN_Z = -0.47f;
+    static constexpr float GANTRY_MIN_X = -0.23f;
+    static constexpr float GANTRY_MAX_X = 0.24f;
+    static constexpr float GANTRY_MIN_Z = -0.75f;
+    static constexpr float GANTRY_MAX_Z = -0.34f;
+    static constexpr float HOME_X = -0.22f;
+    static constexpr float HOME_Z = -0.35f;
 };
 
 class ClawWorld {
@@ -141,7 +144,7 @@ private:
     std::unique_ptr<Impl> mImpl;
 
     float mAccumulator = 0.0f;
-    float mGripTorqueLimit = 0.082f;
+    float mGripTorqueLimit = 0.072f;
     PhysicsHealthMetrics mHealth{};
 };
 

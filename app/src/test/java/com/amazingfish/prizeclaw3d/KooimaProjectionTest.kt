@@ -102,4 +102,24 @@ class KooimaProjectionTest {
             }
         }
     }
+
+    @Test
+    fun dioramaWindowPreservesZeroParallaxAndTruePerspectiveForeshortening() {
+        val eye = Vec3(0.22f, -0.10f, 0.45f)
+        val m = KooimaProjection.computeForDioramaWindow(phoneW, phoneH, eye)
+        val hw = m.aperture.width * 0.5
+        val hh = m.aperture.height * 0.5
+
+        // Exact zero-parallax lock on z = 0
+        assertEquals(-1.0, m.projectToNdc(Vec3d(-hw, -hh, 0.0)).x, 1e-6)
+        assertEquals(+1.0, m.projectToNdc(Vec3d(+hw, +hh, 0.0)).x, 1e-6)
+        assertEquals(+1.0, m.projectToNdc(Vec3d(+hw, +hh, 0.0)).y, 1e-6)
+
+        // True vanishing-point foreshortening (rear edge of cabinet visibly smaller than front edge)
+        val mCenter = KooimaProjection.computeForDioramaWindow(phoneW, phoneH, Vec3(0f, 0f, 0.45f))
+        val frontHalfSpan = mCenter.projectToNdc(Vec3d(0.36, 0.0, -0.22)).x
+        val backHalfSpan = mCenter.projectToNdc(Vec3d(0.36, 0.0, -0.88)).x
+        val ratio = backHalfSpan / frontHalfSpan
+        assertTrue("Expected natural perspective shrinkage (ratio < 0.80), got $ratio", ratio < 0.80)
+    }
 }

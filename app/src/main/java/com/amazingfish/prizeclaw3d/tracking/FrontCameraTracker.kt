@@ -278,6 +278,9 @@ class FrontCameraTracker(
         return dst
     }
 
+    @Volatile
+    var mirrorHorizontalX: Boolean = false
+
     private fun analyzeFrame(imageProxy: ImageProxy) {
         try {
             val landmarker = faceLandmarker ?: return
@@ -287,9 +290,10 @@ class FrontCameraTracker(
             val height = imageProxy.height
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
 
-            // Align timestamp to CLOCK_MONOTONIC / elapsedRealtimeNanos so it matches SensorEvent.timestamp.
-            val frameTimestampNanos = imageProxy.imageInfo.timestamp.takeIf { it > 0L }
-                ?: SystemClock.elapsedRealtimeNanos()
+            // Use unified CLOCK_BOOTTIME (elapsedRealtimeNanos) matching IMU and render loop.
+            // Using imageProxy.imageInfo.timestamp directly breaks on Xiaomi/Qualcomm devices
+            // whose camera HAL reports CLOCK_MONOTONIC (causing camAgeSec to jump by hours!).
+            val frameTimestampNanos = SystemClock.elapsedRealtimeNanos()
             val timestampMs = maxOf(SystemClock.uptimeMillis(), lastSubmittedTimestampMs + 1L)
             lastSubmittedTimestampMs = timestampMs
 
@@ -384,7 +388,8 @@ class FrontCameraTracker(
             ?: hardwareProfile?.cameraOffsetFromScreenCenterMeters
             ?: Vec3.ZERO
 
-        // CameraX ImageAnalysis front-camera buffers are NOT horizontally mirrored.
+        // CameraX ImageAnalysis front-camera buffers are normally non-mirrored; mirrorHorizontalX
+        // allows instant verification if a specific OEM HAL flips front-cam buffers.
         val solved = EyePositionSolver.solve(
             intrinsics = meta.intrinsics,
             leftIrisNormU = leftIris.x(),
@@ -394,7 +399,7 @@ class FrontCameraTracker(
             faceTransformColumnMajor4x4 = faceMatrix,
             avgIrisDiameterPx = avgIrisDiamPx,
             cameraOffsetFromScreenMeters = camOffset,
-            imageHorizontallyMirrored = false
+            imageHorizontallyMirrored = mirrorHorizontalX
         )
 
         if (solved != null) {

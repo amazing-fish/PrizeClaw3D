@@ -12,14 +12,14 @@ import kotlin.math.tan
  */
 class HeadPoseFusion(
     val defaultEyeMeters: Vec3 = Vec3(0f, 0.02f, 0.45f),
-    minCutoffXY: Float = 1.2f,
-    betaXY: Float = 0.025f,
-    minCutoffZ: Float = 0.8f,
-    betaZ: Float = 0.015f,
-    private val occlusionHoldSeconds: Float = 0.15f,
-    private val degradeTimeConstantSeconds: Float = 0.45f,
-    private val reacquireBlendSeconds: Float = 0.25f,
-    private val maxParallaxAngleDeg: Float = 45f
+    minCutoffXY: Float = 0.90f,
+    betaXY: Float = 0.016f,
+    minCutoffZ: Float = 0.55f,
+    betaZ: Float = 0.008f,
+    private val occlusionHoldSeconds: Float = 0.28f,
+    private val degradeTimeConstantSeconds: Float = 0.50f,
+    private val reacquireBlendSeconds: Float = 0.30f,
+    private val maxParallaxAngleDeg: Float = 38f
 ) {
 
     enum class TrackingState {
@@ -53,6 +53,7 @@ class HeadPoseFusion(
     private var lastValidEyeInertial = defaultEyeMeters
     private var lastValidCamQuat = Quat.IDENTITY
     private var lastFilteredEyeScreen = defaultEyeMeters
+    private var pendingOutlierCount = 0
 
     private var currentRenderedEyeScreen = defaultEyeMeters
     private var lastRenderTimestampNanos = 0L
@@ -61,8 +62,9 @@ class HeadPoseFusion(
     private var reacquireStartEye = defaultEyeMeters
     private var reacquireElapsedSec = 0f
 
-    // Micro hand-tremor angular deadband (~0.12 deg) for render-time gyro prediction
-    private val tremorDeadbandRad = Math.toRadians(0.12).toFloat()
+    // Micro hand-tremor angular deadband (~0.18 deg) & max short-horizon gyro prediction (10 deg)
+    private val tremorDeadbandRad = Math.toRadians(0.18).toFloat()
+    private val maxGyroDeltaRad = Math.toRadians(10.0).toFloat()
 
     // Optional manual override (for touch-drag optical inspection when camera is unavailable)
     private var manualOverrideEye: Vec3? = null
@@ -97,9 +99,17 @@ class HeadPoseFusion(
         // intentional handheld tilts do not trigger velocity lag in the filter.
         val rawInertial = qCam.rotate(clampedRaw)
 
-        val wasLost = !hasEverTracked ||
-            state == TrackingState.DEGRADING_TO_DEFAULT ||
-            state == TrackingState.OCCLUSION_HOLD
+        val wasLost = !hasEverTracked || state == TrackingState.DEGRADING_TO_DEFAULT
+
+        // Single-frame MediaPipe outlier spike gate (> 12cm jump in a single frame requires
+        // two consecutive corroborating frames before being accepted).
+        if (!wasLost && hasEverTracked && lastFilteredEyeScreen.distanceTo(clampedRaw) > 0.12f) {
+            pendingOutlierCount++
+            if (pendingOutlierCount < 2) {
+                return
+            }
+        }
+        pendingOutlierCount = 0
 
         val filteredInertial: Vec3
         if (!hasEverTracked || lastCameraTimestampNanos == 0L || wasLost) {
@@ -182,25 +192,23 @@ class HeadPoseFusion(
         val camAgeSec = ((renderTimestampNanos - lastCameraTimestampNanos) * 1e-9).toFloat()
             .coerceAtLeast(0f)
 
-        // Transition automatically if camera frames stopped arriving (occlusion / stall).
+        // Transition automatically if camera frames stopped arriving beyond occlusion hold margin.
         if (camAgeSec > occlusionHoldSeconds && state != TrackingState.DEGRADING_TO_DEFAULT) {
             state = TrackingState.DEGRADING_TO_DEFAULT
-        } else if (camAgeSec > 0.06f && state == TrackingState.TRACKING) {
-            // Brief inter-frame or single-frame drop: stay in TRACKING/HOLD smoothly.
         }
 
-        // Compute gyro-compensated eye position in current screen frame:
-        // p_screen(t_render) = q_now^-1 * q_cam * p_screen(t_cam) = q_now^-1 * p_inertial.
+        // Short-horizon gyro prediction bridging the 16-80ms gap between camera frames.
+        // Clamped to maxGyroDeltaRad so rapid phone shakes cannot whip or fight camera lock.
         var gyroPredicted = false
-        val predictedScreenEye: Vec3 = if (latestDeviceQuat != null && camAgeSec < 0.35f) {
+        val predictedScreenEye: Vec3 = if (latestDeviceQuat != null && camAgeSec < 0.12f) {
             val qNow = latestDeviceQuat.normalized()
             val angleRad = qNow.angularDistanceRad(lastValidCamQuat)
             if (angleRad <= tremorDeadbandRad) {
                 lastFilteredEyeScreen
             } else {
-                // Smoothly ramp out the deadband to eliminate tiny hand-tremor shimmer
-                val gain = ((angleRad - tremorDeadbandRad) / (tremorDeadbandRad * 2f)).coerceIn(0f, 1f)
-                val qEffective = Quat.slerp(lastValidCamQuat, qNow, gain)
+                val clampedFrac = (maxGyroDeltaRad / angleRad).coerceAtMost(1f)
+                val deadbandRamp = ((angleRad - tremorDeadbandRad) / (tremorDeadbandRad * 2f)).coerceIn(0f, 1f)
+                val qEffective = Quat.slerp(lastValidCamQuat, qNow, clampedFrac * deadbandRamp)
                 gyroPredicted = true
                 clampSafeEye(qEffective.conjugate().rotate(lastValidEyeInertial))
             }
@@ -208,9 +216,10 @@ class HeadPoseFusion(
             lastFilteredEyeScreen
         }
 
-        val finalEye: Vec3 = when (state) {
+        val targetEye: Vec3 = when (state) {
             TrackingState.TRACKING, TrackingState.OCCLUSION_HOLD -> {
-                predictedScreenEye
+                // Light 60fps micro-smoothing (tau = 22ms) interpolates 30fps camera updates cleanly to 60fps
+                dampToward(currentRenderedEyeScreen, predictedScreenEye, dtRender, 0.022f)
             }
             TrackingState.REACQUIRING -> {
                 reacquireElapsedSec += dtRender
@@ -227,7 +236,7 @@ class HeadPoseFusion(
             TrackingState.MANUAL_PREVIEW -> currentRenderedEyeScreen
         }
 
-        currentRenderedEyeScreen = clampSafeEye(finalEye)
+        currentRenderedEyeScreen = clampSafeEye(targetEye)
         return FusedEyeState(
             eyeScreenMeters = currentRenderedEyeScreen,
             state = state,

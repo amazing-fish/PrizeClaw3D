@@ -240,11 +240,14 @@ class FilamentRenderer(
         // 2. Sample 1-Euro + gyro-predicted physical 3D eye coordinate (meters, screen center).
         val fused = trackerController.sampleEyeForRender(nowNanos)
 
-        // 3. Compute exact Robert Kooima generalized off-axis projection & view matrices.
-        val matrices = KooimaProjection.computeFromPhysicalEye(
+        // 3. Compute exact Robert Kooima off-axis projection calibrated for smartphone diorama window
+        // (eliminates 8.6-deg telephoto oblique shear while maintaining mathematically exact z=0 lock!).
+        val matrices = KooimaProjection.computeForDioramaWindow(
             physicalScreenWidthMeters = screenSpec.widthMeters,
             physicalScreenHeightMeters = screenSpec.heightMeters,
             eyePhysicalMeters = fused.eyeScreenMeters,
+            windowDepthRatio = 1.85,
+            parallaxAngleGain = 1.0,
             nearVirtual = 0.05,
             farVirtual = 25.0
         )

@@ -13,6 +13,7 @@ import com.google.android.filament.Material
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Scene
+import com.google.android.filament.Texture
 import com.google.android.filament.utils.KTX1Loader
 import java.nio.ByteBuffer
 import kotlin.math.abs
@@ -20,14 +21,12 @@ import kotlin.math.acos
 import kotlin.math.sqrt
 
 /**
- * Full Vertical Slice Cozy 3D Claw Machine Scene driven live by Jolt Physics + Spring Bones.
+ * Self-Contained Miniature 3D Claw Machine Diorama inside a Cozy Studio Showcase.
  *
- * Visual & Aesthetic Baseline:
- *  - Linear color space + ACES Filmic tone mapping + warm studio KTX IBL
- *  - Low-saturation warm miniature diorama palette (cream, muted terracotta, pastel sage, warm honey)
- *  - Plush velvet PBR shader with micro-fleece modulation and warm Fresnel sheen
- *  - Restrained transparent Acrylic Glass chute dividers and delicate front corner reflections
- *  - Zero-parallax bezel locked strictly to z = 0 matching physical display edges
+ * The entire miniature machine (~0.72m x 1.12m x 0.66m) stands inside a softly lit studio
+ * diorama behind the z = 0 zero-parallax screen plane, with open breathing room on all 4 sides.
+ * Moving your head reveals the exterior pastel walls, roof marquee, 4 corner pillars, side glass,
+ * hanging 3-prong claw, and occluded plushies with true vanishing-point naked-eye 3D depth.
  */
 class ClawMachineScene(
     private val engine: Engine,
@@ -46,19 +45,17 @@ class ClawMachineScene(
     private lateinit var depthGridMat: Material
     private lateinit var bezelMat: Material
     private var indirectLight: IndirectLight? = null
-    private var iblCubemap: com.google.android.filament.Texture? = null
+    private var iblCubemap: Texture? = null
 
-    // Dynamic physics-driven root entities (matches NativeClawPhysics body indices 0..8)
     private val bodyRootEntities = IntArray(NativeClawPhysics.BODY_COUNT)
     private var cableEntity = 0
     private var gantryBridgeEntity = 0
 
-    // Secondary Spring Bone child pivot entities & their rest local transforms
     private data class SpringAttachment(
         val plushIndex: Int,
         val entity: Int,
         val restPos: FloatArray,
-        val restRotDeg: FloatArray, // rx, ry, rz
+        val restRotDeg: FloatArray,
         val gain: Float
     )
     private val springAttachments = ArrayList<SpringAttachment>()
@@ -66,17 +63,23 @@ class ClawMachineScene(
     private var currentApertureW = 0f
     private var currentApertureH = 0f
     private val tmpMat = FloatArray(16)
-    private val tmpRot = FloatArray(16)
 
-    // Matches CabinetDims in ClawWorld.h
-    private val cabinetW = 0.96f
-    private val floorY = -0.52f
-    private val trayY = -0.84f
-    private val railY = 0.62f
-    private val backZ = -1.06f
-    private val frontZ = -0.04f
-    private val chuteMaxX = -0.18f
-    private val chuteMinZ = -0.34f
+    // Matches CabinetDims in ClawWorld.h exactly (compact hero miniature machine)
+    private val innerW = 0.66f     // Inner X: [-0.33, +0.33]
+    private val outerW = 0.72f     // Exterior X: [-0.36, +0.36]
+    private val minZ = -0.85f      // Inner back wall
+    private val maxZ = -0.25f      // Inner front glass
+    private val outerBackZ = -0.88f
+    private val outerFrontZ = -0.22f
+    private val floorY = -0.16f    // Raised play stage floor
+    private val trayY = -0.44f     // Lower prize bin floor
+    private val baseBottomY = -0.52f
+    private val tableY = -0.56f    // Studio table supporting the miniature machine
+    private val railY = 0.44f
+    private val ceilY = 0.50f
+    private val roofTopY = 0.60f
+    private val chuteMaxX = -0.11f
+    private val chuteMinZ = -0.47f
 
     fun initMaterialsAndLighting() {
         plushMat = loadMaterial("materials/plush_velvet.filamat")
@@ -95,7 +98,6 @@ class ClawMachineScene(
                 indirectLight = ibl
             }
         } catch (t: Throwable) {
-            // Safe procedural warm studio 3-band SH fallback if KTX1 IBL fails on any GPU driver.
             val warmSh = floatArrayOf(
                 0.917f, 0.822f, 0.720f,
                 0.518f, 0.479f, 0.416f,
@@ -115,12 +117,12 @@ class ClawMachineScene(
             indirectLight = fallbackIbl
         }
 
-        // Warm 4000K overhead showcase key light casting soft contact & drop shadows
+        // Warm 4000K overhead key light casting crisp soft shadows onto plushies & studio table
         val keyLight = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(1.0f, 0.94f, 0.85f)
-            .intensity(96_000f)
-            .direction(0.14f, -0.93f, -0.34f)
+            .intensity(98_000f)
+            .direction(0.24f, -0.88f, -0.41f)
             .castShadows(true)
             .shadowOptions(
                 LightManager.ShadowOptions().apply {
@@ -128,19 +130,19 @@ class ClawMachineScene(
                     shadowCascades = 1
                     constantBias = 0.002f
                     normalBias = 0.7f
-                    blurWidth = 2.2f
+                    blurWidth = 2.4f
                 }
             )
             .build(engine, keyLight)
         scene.addEntity(keyLight)
         lightEntities.add(keyLight)
 
-        // Cozy cool-lavender front-lower bounce fill for plush softness
+        // Soft lavender-cream fill light from front-left so exterior side walls read with rich 3D shading
         val fillLight = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(0.88f, 0.91f, 0.99f)
-            .intensity(24_000f)
-            .direction(-0.28f, 0.32f, -0.90f)
+            .color(0.88f, 0.91f, 0.98f)
+            .intensity(26_000f)
+            .direction(-0.48f, 0.25f, -0.84f)
             .castShadows(false)
             .build(engine, fillLight)
         scene.addEntity(fillLight)
@@ -157,361 +159,476 @@ class ClawMachineScene(
         currentApertureW = virtualWidth
         currentApertureH = virtualHeight
 
-        val halfW = virtualWidth * 0.5f
-        val halfH = virtualHeight * 0.5f
-
-        // 1. Zero-Parallax Front Bezel locked strictly on z = 0 (physical display rim)
+        // 1. Minimalist Zero-Parallax Window Frame strictly at z = 0 (physical display rim)
         val bezelMi = bezelMat.createInstance().apply {
-            setParameter("baseColor", Colors.RgbType.SRGB, 0.95f, 0.91f, 0.86f)
+            setParameter("baseColor", Colors.RgbType.SRGB, 0.94f, 0.90f, 0.85f)
             setParameter("tickColor", Colors.RgbType.SRGB, 0.80f, 0.56f, 0.49f)
-            setParameter("tickSpacing", 0.12f)
+            setParameter("tickSpacing", 0.14f)
         }
         materialInstances.add(bezelMi)
         addStaticRenderable(
-            MeshBuilder.createZeroParallaxBezel(engine, virtualWidth, virtualHeight, 0.018f),
+            MeshBuilder.createZeroParallaxBezel(engine, virtualWidth, virtualHeight, 0.014f),
             bezelMi,
             identityMatrix(),
             castShadows = false,
             receiveShadows = false
         )
 
-        // 2. Interior Warm Cream Diorama Shell (subtle architectural grid depth cues)
-        val tunnelMi = depthGridMat.createInstance().apply {
-            setParameter("baseColor", Colors.RgbType.SRGB, 0.95f, 0.91f, 0.86f)
-            setParameter("majorLineColor", Colors.RgbType.SRGB, 0.80f, 0.75f, 0.69f)
-            setParameter("minorLineColor", Colors.RgbType.SRGB, 0.90f, 0.86f, 0.81f)
-            setParameter("majorSpacing", 0.24f)
-            setParameter("minorSpacing", 0.06f)
-            setParameter("boxDepth", 1.10f)
+        // 2. Cozy Warm Pastel Studio Room Backdrop behind the miniature machine (strong depth separation!)
+        val studioRoomMi = depthGridMat.createInstance().apply {
+            setParameter("baseColor", Colors.RgbType.SRGB, 0.92f, 0.88f, 0.83f)
+            setParameter("majorLineColor", Colors.RgbType.SRGB, 0.82f, 0.77f, 0.72f)
+            setParameter("minorLineColor", Colors.RgbType.SRGB, 0.89f, 0.85f, 0.80f)
+            setParameter("majorSpacing", 0.30f)
+            setParameter("minorSpacing", 0.15f)
+            setParameter("boxDepth", 1.75f)
         }
-        materialInstances.add(tunnelMi)
+        materialInstances.add(studioRoomMi)
+        // Wide studio diorama shell so peeking ±35° never sees outside the room
         addStaticRenderable(
-            MeshBuilder.createInteriorTunnelBox(engine, virtualWidth, virtualHeight, 1.08f),
-            tunnelMi,
+            MeshBuilder.createInteriorTunnelBox(engine, virtualWidth * 1.95f, virtualHeight * 1.35f, 1.70f),
+            studioRoomMi,
             identityMatrix(),
             castShadows = false,
             receiveShadows = true
         )
 
-        // 3. Cozy Pastel Interior Trim & Overhead Warm LED Marquee Strip
-        val sageTrimMi = createCabinetMat(0.72f, 0.80f, 0.73f, roughness = 0.62f, ao = 0.22f)
-        val terracottaMi = createCabinetMat(0.88f, 0.65f, 0.58f, roughness = 0.55f, ao = 0.20f)
-        val ledGlowMi = createCabinetMat(1.0f, 0.97f, 0.90f, emissive = floatArrayOf(1.6f, 1.35f, 1.05f), roughness = 0.2f, ao = 0f)
-        val feltFloorMi = createPlushMat(0.92f, 0.87f, 0.80f, sheen = 0.18f, roughness = 0.94f, ao = 0.16f)
-        val trayFloorMi = createCabinetMat(0.76f, 0.72f, 0.68f, roughness = 0.75f, ao = 0.30f)
-
-        // Overhead warm LED light bar just behind the top edge
+        // Warm miniature oak/terracotta tabletop platform supporting the claw machine
+        val tableMi = createCabinetMat(0.84f, 0.77f, 0.70f, roughness = 0.74f, ao = 0.18f)
+        val tableMatRimMi = createCabinetMat(0.75f, 0.67f, 0.60f, roughness = 0.78f, ao = 0.24f)
         addStaticRenderable(
-            MeshBuilder.createBox(engine, cabinetW * 0.88f, 0.024f, 0.032f),
-            ledGlowMi,
-            translationMatrix(0f, railY + 0.11f, -0.16f),
+            MeshBuilder.createBox(engine, 1.65f, 0.05f, 1.35f),
+            tableMi,
+            translationMatrix(0f, tableY - 0.025f, -0.60f),
             castShadows = false,
-            receiveShadows = false
+            receiveShadows = true
         )
-        // Side rail support tracks along left & right walls at railY
-        val railMetalMi = createCabinetMat(0.80f, 0.79f, 0.77f, roughness = 0.30f, metallic = 0.78f, ao = 0.08f)
+        // Subtle front tabletop trim edge
         addStaticRenderable(
-            MeshBuilder.createBox(engine, 0.024f, 0.026f, 0.98f),
-            railMetalMi,
-            translationMatrix(-0.46f, railY + 0.02f, -0.55f)
-        )
-        addStaticRenderable(
-            MeshBuilder.createBox(engine, 0.024f, 0.026f, 0.98f),
-            railMetalMi,
-            translationMatrix(+0.46f, railY + 0.02f, -0.55f)
-        )
-        // Back decorative pastel wainscoting panel
-        addStaticRenderable(
-            MeshBuilder.createBox(engine, cabinetW, 0.42f, 0.014f),
-            sageTrimMi,
-            translationMatrix(0f, floorY + 0.21f, backZ + 0.008f),
+            MeshBuilder.createBox(engine, 1.65f, 0.052f, 0.025f),
+            tableMatRimMi,
+            translationMatrix(0f, tableY - 0.025f, 0.06f),
             castShadows = false,
             receiveShadows = true
         )
 
-        // 4. Raised Plush Stage Floor (2 slabs matching Jolt exact geometry, leaving front-left chute hole OPEN!)
-        val minX = -cabinetW * 0.5f
-        val maxX = +cabinetW * 0.5f
-        val midZ = 0.5f * (backZ + frontZ)
-        val depth = frontZ - backZ
-        val slabT = 0.056f
+        // === HERO SELF-CONTAINED MINIATURE CLAW MACHINE CABINET ===
+        val creamShellMi = createCabinetMat(0.95f, 0.91f, 0.85f, roughness = 0.52f, ao = 0.18f)
+        val terracottaMi = createCabinetMat(0.87f, 0.59f, 0.52f, roughness = 0.48f, ao = 0.20f)
+        val sageTrimMi = createCabinetMat(0.68f, 0.78f, 0.70f, roughness = 0.58f, ao = 0.20f)
+        val woodFootMi = createCabinetMat(0.64f, 0.49f, 0.39f, roughness = 0.70f, ao = 0.25f)
+        val ledGlowMi = createCabinetMat(1.0f, 0.96f, 0.88f, emissive = floatArrayOf(1.7f, 1.45f, 1.10f), roughness = 0.20f, ao = 0f)
+        val feltFloorMi = createPlushMat(0.93f, 0.89f, 0.82f, sheen = 0.18f, roughness = 0.94f, ao = 0.15f)
+        val trayFloorMi = createCabinetMat(0.74f, 0.70f, 0.66f, roughness = 0.75f, ao = 0.30f)
+        val railMetalMi = createCabinetMat(0.82f, 0.81f, 0.79f, roughness = 0.28f, metallic = 0.80f, ao = 0.08f)
 
-        val rightW = maxX - chuteMaxX
-        addStaticRenderable(
-            MeshBuilder.createBox(engine, rightW, slabT, depth),
-            feltFloorMi,
-            translationMatrix(chuteMaxX + rightW * 0.5f, floorY - slabT * 0.5f, midZ),
-            castShadows = false,
-            receiveShadows = true
-        )
-        val leftW = chuteMaxX - minX
-        val backD = chuteMinZ - backZ
-        addStaticRenderable(
-            MeshBuilder.createBox(engine, leftW, slabT, backD),
-            feltFloorMi,
-            translationMatrix(minX + leftW * 0.5f, floorY - slabT * 0.5f, backZ + backD * 0.5f),
-            castShadows = false,
-            receiveShadows = true
-        )
+        val midZ = 0.5f * (minZ + maxZ)        // -0.55
+        val outerDepth = outerFrontZ - outerBackZ // 0.66
+        val minX = -innerW * 0.5f              // -0.33
+        val maxX = +innerW * 0.5f              // +0.33
 
-        // Cozy terracotta front stage fascia skirt hiding the right underside while keeping the left prize bin open!
-        val skirtH = floorY - trayY
-        addStaticRenderable(
-            MeshBuilder.createBox(engine, rightW, skirtH, 0.022f),
-            terracottaMi,
-            translationMatrix(chuteMaxX + rightW * 0.5f, trayY + skirtH * 0.5f, frontZ - 0.015f),
-            castShadows = false,
-            receiveShadows = true
+        // 3. Four Cute Wooden Peg Feet elevating cabinet off tabletop
+        val footOffsets = arrayOf(
+            floatArrayOf(-0.29f, -0.29f),
+            floatArrayOf(+0.29f, -0.29f),
+            floatArrayOf(-0.29f, -0.81f),
+            floatArrayOf(+0.29f, -0.81f)
         )
-        // Lower prize catch tray below the chute hole (visible in 3D when a won plush drops through!)
-        addStaticRenderable(
-            MeshBuilder.createBox(engine, cabinetW, 0.05f, depth),
-            trayFloorMi,
-            translationMatrix(0f, trayY - 0.025f, midZ),
-            castShadows = false,
-            receiveShadows = true
-        )
-        // Warm glow strip inside the prize bin so winning drops shine cleanly
-        addStaticRenderable(
-            MeshBuilder.createBox(engine, leftW * 0.85f, 0.014f, 0.018f),
-            ledGlowMi,
-            translationMatrix(minX + leftW * 0.5f, floorY - 0.07f, chuteMinZ + 0.02f),
-            castShadows = false,
-            receiveShadows = false
-        )
-
-        // 5. Transparent Acrylic Glass Chute Dividers & Subtle Front Glass Corner Reflections
-        val acrylicMi = acrylicMat.createInstance().apply {
-            setParameter("tintColor", Colors.RgbType.SRGB, 0.94f, 0.97f, 0.99f)
-            setParameter("baseOpacity", 0.08f)
-            setParameter("edgeOpacity", 0.28f)
+        for (fo in footOffsets) {
+            addStaticRenderable(
+                MeshBuilder.createCylinder(engine, 0.032f, 0.042f, 16),
+                woodFootMi,
+                translationMatrix(fo[0], tableY + 0.021f, fo[1]),
+                castShadows = true,
+                receiveShadows = true
+            )
         }
-        materialInstances.add(acrylicMi)
 
-        val divH = 0.16f
-        val chuteD = frontZ - chuteMinZ
-        // Right acrylic divider of chute
+        // 4. Lower Arcade Console Base (y in [baseBottomY=-0.52, floorY=-0.16])
+        val baseH = floorY - baseBottomY // 0.36
+        val baseMidY = 0.5f * (floorY + baseBottomY)
+
+        // Solid bottom deck slab
         addStaticRenderable(
-            MeshBuilder.createBox(engine, 0.014f, divH, chuteD),
-            acrylicMi,
+            MeshBuilder.createBox(engine, outerW, 0.04f, outerDepth),
+            creamShellMi,
+            translationMatrix(0f, baseBottomY + 0.02f, midZ)
+        )
+        // Lower prize bin floor (visible inside open front-left window!)
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, innerW, 0.035f, maxZ - minZ),
+            trayFloorMi,
+            translationMatrix(0f, trayY - 0.017f, midZ)
+        )
+        // Left & Right exterior pastel base side panels (clearly visible when viewing from ±30°!)
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, 0.032f, baseH, outerDepth),
+            terracottaMi,
+            translationMatrix(-outerW * 0.5f + 0.016f, baseMidY, midZ)
+        )
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, 0.032f, baseH, outerDepth),
+            terracottaMi,
+            translationMatrix(+outerW * 0.5f - 0.016f, baseMidY, midZ)
+        )
+        // Back base panel
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, outerW, baseH, 0.032f),
+            terracottaMi,
+            translationMatrix(0f, baseMidY, outerBackZ + 0.016f)
+        )
+        // Front right base panel (leaving front-left prize retrieval window OPEN!)
+        val rightBaseW = (outerW * 0.5f) - chuteMaxX
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, rightBaseW, baseH, 0.032f),
+            terracottaMi,
+            translationMatrix(chuteMaxX + rightBaseW * 0.5f, baseMidY, outerFrontZ - 0.016f)
+        )
+        // Decorative cream arcade control ledge + miniature physical joystick & drop button on front console!
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, outerW + 0.02f, 0.045f, 0.095f),
+            creamShellMi,
+            translationMatrix(0f, floorY - 0.022f, outerFrontZ + 0.032f)
+        )
+        // Mini decorative joystick & red button on front right ledge (awesome foreground 3D detail!)
+        addStaticRenderable(
+            MeshBuilder.createCylinder(engine, 0.009f, 0.045f, 12),
+            railMetalMi,
+            translationMatrix(0.06f, floorY + 0.02f, outerFrontZ + 0.045f)
+        )
+        addStaticRenderable(
+            MeshBuilder.createEllipsoid(engine, 0.022f, 0.022f, 0.022f, 12, 16),
+            terracottaMi,
+            translationMatrix(0.06f, floorY + 0.048f, outerFrontZ + 0.045f)
+        )
+        addStaticRenderable(
+            MeshBuilder.createCylinder(engine, 0.026f, 0.016f, 16),
+            sageTrimMi,
+            translationMatrix(0.19f, floorY + 0.008f, outerFrontZ + 0.045f)
+        )
+        // Warm glow light inside front-left prize retrieval bin
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, 0.18f, 0.012f, 0.016f),
+            ledGlowMi,
+            translationMatrix(-0.22f, floorY - 0.055f, chuteMinZ + 0.03f),
+            castShadows = false,
+            receiveShadows = false
+        )
+
+        // 5. Raised Cozy Felt Play Floor (2 slabs matching Jolt exact chute cutout!)
+        val slabT = 0.040f
+        val rightFloorW = maxX - chuteMaxX
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, rightFloorW, slabT, maxZ - minZ),
+            feltFloorMi,
+            translationMatrix(chuteMaxX + rightFloorW * 0.5f, floorY - slabT * 0.5f, midZ),
+            castShadows = false,
+            receiveShadows = true
+        )
+        val leftFloorW = chuteMaxX - minX
+        val backFloorD = chuteMinZ - minZ
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, leftFloorW, slabT, backFloorD),
+            feltFloorMi,
+            translationMatrix(minX + leftFloorW * 0.5f, floorY - slabT * 0.5f, minZ + backFloorD * 0.5f),
+            castShadows = false,
+            receiveShadows = true
+        )
+
+        // 6. Upper Showcase Chamber (4 corner pastel pillars + sage rear wall + transparent acrylic glass!)
+        val chamberH = ceilY - floorY // 0.66
+        val chamberMidY = 0.5f * (ceilY + floorY)
+        val pillarSize = 0.036f
+        val pillarCoords = arrayOf(
+            floatArrayOf(-outerW * 0.5f + pillarSize * 0.5f, outerFrontZ - pillarSize * 0.5f),
+            floatArrayOf(+outerW * 0.5f - pillarSize * 0.5f, outerFrontZ - pillarSize * 0.5f),
+            floatArrayOf(-outerW * 0.5f + pillarSize * 0.5f, outerBackZ + pillarSize * 0.5f),
+            floatArrayOf(+outerW * 0.5f - pillarSize * 0.5f, outerBackZ + pillarSize * 0.5f)
+        )
+        for (pc in pillarCoords) {
+            addStaticRenderable(
+                MeshBuilder.createBox(engine, pillarSize, chamberH, pillarSize),
+                creamShellMi,
+                translationMatrix(pc[0], chamberMidY, pc[1])
+            )
+        }
+        // Cozy sage pastel rear wall of showcase (with subtle horizontal molding stripe for depth reference!)
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, outerW - 0.02f, chamberH, 0.024f),
+            sageTrimMi,
+            translationMatrix(0f, chamberMidY, outerBackZ + 0.012f),
+            castShadows = true,
+            receiveShadows = true
+        )
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, innerW, 0.028f, 0.012f),
+            creamShellMi,
+            translationMatrix(0f, floorY + 0.24f, minZ + 0.008f),
+            castShadows = false,
+            receiveShadows = true
+        )
+        // Side gantry rail tracks inside top of chamber
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, 0.018f, 0.020f, maxZ - minZ),
+            railMetalMi,
+            translationMatrix(-innerW * 0.5f + 0.012f, railY + 0.015f, midZ)
+        )
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, 0.018f, 0.020f, maxZ - minZ),
+            railMetalMi,
+            translationMatrix(+innerW * 0.5f - 0.012f, railY + 0.015f, midZ)
+        )
+
+        // 7. Retro Cozy Roof Canopy & Glowing Marquee Crown (y in [ceilY=0.50, roofTopY=0.60])
+        val roofH = roofTopY - ceilY // 0.10
+        val roofMidY = 0.5f * (ceilY + roofTopY)
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, outerW + 0.024f, roofH, outerDepth + 0.024f),
+            creamShellMi,
+            translationMatrix(0f, roofMidY, midZ)
+        )
+        // Terracotta top accent crown
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, outerW - 0.04f, 0.026f, outerDepth - 0.04f),
+            terracottaMi,
+            translationMatrix(0f, roofTopY + 0.013f, midZ)
+        )
+        // Glowing warm pastel front marquee sign panel
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, outerW * 0.72f, 0.056f, 0.016f),
+            ledGlowMi,
+            translationMatrix(0f, roofMidY, outerFrontZ + 0.016f),
+            castShadows = false,
+            receiveShadows = false
+        )
+        // Interior overhead LED strip illuminating plushies
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, innerW * 0.82f, 0.016f, 0.028f),
+            ledGlowMi,
+            translationMatrix(0f, ceilY - 0.012f, maxZ - 0.08f),
+            castShadows = false,
+            receiveShadows = false
+        )
+
+        // 8. Transparent Acrylic Glass Chute Dividers & Side/Front Showcase Glass Panels
+        val chuteAcrylicMi = acrylicMat.createInstance().apply {
+            setParameter("tintColor", Colors.RgbType.SRGB, 0.94f, 0.97f, 0.99f)
+            setParameter("baseOpacity", 0.09f)
+            setParameter("edgeOpacity", 0.30f)
+        }
+        materialInstances.add(chuteAcrylicMi)
+
+        val divH = 0.11f
+        val chuteD = maxZ - chuteMinZ
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, 0.012f, divH, chuteD),
+            chuteAcrylicMi,
             translationMatrix(chuteMaxX, floorY + divH * 0.5f, chuteMinZ + chuteD * 0.5f),
             castShadows = false,
             receiveShadows = false
         )
-        // Back acrylic divider of chute
         addStaticRenderable(
-            MeshBuilder.createBox(engine, leftW, divH, 0.014f),
-            acrylicMi,
-            translationMatrix(minX + leftW * 0.5f, floorY + divH * 0.5f, chuteMinZ),
+            MeshBuilder.createBox(engine, leftFloorW, divH, 0.012f),
+            chuteAcrylicMi,
+            translationMatrix(minX + leftFloorW * 0.5f, floorY + divH * 0.5f, chuteMinZ),
             castShadows = false,
             receiveShadows = false
         )
 
-        // Restrained acrylic corner glare strips just inside the front plane (z = -0.025m)
+        // Left & Right showcase acrylic glass walls (crystal clear straight through, delicate Fresnel rim!)
+        val showcaseGlassMi = acrylicMat.createInstance().apply {
+            setParameter("tintColor", Colors.RgbType.SRGB, 0.97f, 0.98f, 1.0f)
+            setParameter("baseOpacity", 0.04f)
+            setParameter("edgeOpacity", 0.22f)
+        }
+        materialInstances.add(showcaseGlassMi)
+        val glassW = outerW - pillarSize * 2f
+        val glassD = outerDepth - pillarSize * 2f
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, 0.008f, chamberH - 0.01f, glassD),
+            showcaseGlassMi,
+            translationMatrix(-outerW * 0.5f + 0.016f, chamberMidY, midZ),
+            castShadows = false,
+            receiveShadows = false
+        )
+        addStaticRenderable(
+            MeshBuilder.createBox(engine, 0.008f, chamberH - 0.01f, glassD),
+            showcaseGlassMi,
+            translationMatrix(+outerW * 0.5f - 0.016f, chamberMidY, midZ),
+            castShadows = false,
+            receiveShadows = false
+        )
+        // Ultra-clear front acrylic pane with restrained edge reflection
         val frontGlassMi = acrylicMat.createInstance().apply {
-            setParameter("tintColor", Colors.RgbType.SRGB, 0.98f, 0.98f, 1.0f)
-            setParameter("baseOpacity", 0.025f)
-            setParameter("edgeOpacity", 0.18f)
+            setParameter("tintColor", Colors.RgbType.SRGB, 0.98f, 0.99f, 1.0f)
+            setParameter("baseOpacity", 0.02f)
+            setParameter("edgeOpacity", 0.16f)
         }
         materialInstances.add(frontGlassMi)
         addStaticRenderable(
-            MeshBuilder.createBox(engine, 0.036f, virtualHeight * 0.92f, 0.004f),
+            MeshBuilder.createBox(engine, glassW, chamberH - 0.01f, 0.006f),
             frontGlassMi,
-            translationMatrix(-halfW + 0.038f, 0f, -0.025f),
+            translationMatrix(0f, chamberMidY, outerFrontZ - 0.014f),
             castShadows = false,
             receiveShadows = false
-        )
-        addStaticRenderable(
-            MeshBuilder.createBox(engine, 0.036f, virtualHeight * 0.92f, 0.004f),
-            frontGlassMi,
-            translationMatrix(+halfW - 0.038f, 0f, -0.025f),
-            castShadows = false,
-            receiveShadows = false
-        )
-
-        // Subtle recessed inner vertical framing pillars at back corners for architectural solidity
-        val pillarH = virtualHeight
-        addStaticRenderable(
-            MeshBuilder.createBox(engine, 0.032f, pillarH, 0.032f),
-            sageTrimMi,
-            translationMatrix(-halfW + 0.018f, 0f, backZ + 0.018f),
-            castShadows = false,
-            receiveShadows = true
-        )
-        addStaticRenderable(
-            MeshBuilder.createBox(engine, 0.032f, pillarH, 0.032f),
-            sageTrimMi,
-            translationMatrix(+halfW - 0.018f, 0f, backZ + 0.018f),
-            castShadows = false,
-            receiveShadows = true
         )
     }
 
     private fun buildDynamicActors() {
         val tm = engine.transformManager
-        val steelMi = createCabinetMat(0.84f, 0.85f, 0.87f, roughness = 0.25f, metallic = 0.86f, ao = 0.06f)
-        val gantryShellMi = createCabinetMat(0.88f, 0.62f, 0.54f, roughness = 0.42f, ao = 0.15f)
-        val rubberTipMi = createCabinetMat(0.85f, 0.44f, 0.39f, roughness = 0.78f, ao = 0.12f)
+        val steelMi = createCabinetMat(0.84f, 0.85f, 0.87f, roughness = 0.24f, metallic = 0.86f, ao = 0.06f)
+        val gantryShellMi = createCabinetMat(0.88f, 0.60f, 0.52f, roughness = 0.42f, ao = 0.15f)
+        val rubberTipMi = createCabinetMat(0.85f, 0.43f, 0.38f, roughness = 0.78f, ao = 0.12f)
 
-        // Sliding horizontal gantry bridge rail that follows gantry Z
+        // Sliding horizontal gantry bridge rail
         gantryBridgeEntity = addDynamicRenderable(
-            MeshBuilder.createBox(engine, 0.94f, 0.022f, 0.030f),
+            MeshBuilder.createBox(engine, innerW - 0.02f, 0.016f, 0.022f),
             steelMi,
-            translationMatrix(0f, railY + 0.02f, -0.5f)
+            translationMatrix(0f, railY + 0.015f, -0.55f)
         )
 
-        // Unit-height steel cable cylinder (oriented & scaled dynamically between gantry and hub)
+        // Unit-height steel cable cylinder
         cableEntity = addDynamicRenderable(
-            MeshBuilder.createCylinder(engine, 0.0055f, 1.0f, 12),
+            MeshBuilder.createCylinder(engine, 0.0042f, 1.0f, 12),
             steelMi,
             identityMatrix()
         )
 
         // Body 0: Gantry Carriage
         bodyRootEntities[NativeClawPhysics.BODY_GANTRY] = addDynamicRenderable(
-            MeshBuilder.createBox(engine, 0.13f, 0.052f, 0.11f),
+            MeshBuilder.createBox(engine, 0.096f, 0.036f, 0.084f),
             gantryShellMi,
             identityMatrix()
         )
 
-        // Body 1: Claw Hub
+        // Body 1: Claw Hub (0.75x scale matching ClawWorld.cpp)
         val hubRoot = createDynamicRoot()
         bodyRootEntities[NativeClawPhysics.BODY_CLAW_HUB] = hubRoot
-        addDynamicChild(hubRoot, MeshBuilder.createCylinder(engine, 0.044f, 0.060f, 20), steelMi, identityMatrix())
-        addDynamicChild(hubRoot, MeshBuilder.createCylinder(engine, 0.024f, 0.025f, 16), gantryShellMi, translationMatrix(0f, 0.038f, 0f))
+        addDynamicChild(hubRoot, MeshBuilder.createCylinder(engine, 0.033f, 0.044f, 20), steelMi, identityMatrix())
+        addDynamicChild(hubRoot, MeshBuilder.createCylinder(engine, 0.018f, 0.019f, 16), gantryShellMi, translationMatrix(0f, 0.028f, 0f))
 
-        // Bodies 2..4: Three Curved Hinged Prongs (1-to-1 match with Jolt compound shapes!)
+        // Bodies 2..4: Three Curved Hinged Prongs (1-to-1 match with Jolt 0.75x compound shapes!)
         for (i in 0 until 3) {
             val prongRoot = createDynamicRoot()
             bodyRootEntities[NativeClawPhysics.BODY_PRONG_0 + i] = prongRoot
 
             val upperMat = FloatArray(16)
             Matrix.setIdentityM(upperMat, 0)
-            Matrix.translateM(upperMat, 0, 0.036f, -0.056f, 0f)
+            Matrix.translateM(upperMat, 0, 0.027f, -0.042f, 0f)
             Matrix.rotateM(upperMat, 0, 32f, 0f, 0f, 1f)
-            addDynamicChild(prongRoot, MeshBuilder.createBox(engine, 0.022f, 0.136f, 0.028f), steelMi, upperMat)
+            addDynamicChild(prongRoot, MeshBuilder.createBox(engine, 0.017f, 0.102f, 0.022f), steelMi, upperMat)
 
             val lowerMat = FloatArray(16)
             Matrix.setIdentityM(lowerMat, 0)
-            Matrix.translateM(lowerMat, 0, 0.056f, -0.162f, 0f)
+            Matrix.translateM(lowerMat, 0, 0.042f, -0.121f, 0f)
             Matrix.rotateM(lowerMat, 0, -24f, 0f, 0f, 1f)
-            addDynamicChild(prongRoot, MeshBuilder.createBox(engine, 0.026f, 0.116f, 0.034f), rubberTipMi, lowerMat)
+            addDynamicChild(prongRoot, MeshBuilder.createBox(engine, 0.020f, 0.088f, 0.028f), rubberTipMi, lowerMat)
 
             addDynamicChild(
                 prongRoot,
-                MeshBuilder.createEllipsoid(engine, 0.018f, 0.018f, 0.020f, 12, 16),
+                MeshBuilder.createEllipsoid(engine, 0.014f, 0.014f, 0.015f, 12, 16),
                 rubberTipMi,
-                translationMatrix(0.030f, -0.212f, 0f)
+                translationMatrix(0.022f, -0.159f, 0f)
             )
         }
 
-        // Cute shared facial accent materials (button eyes & rosy cheeks)
         val eyeMi = createCabinetMat(0.14f, 0.12f, 0.11f, roughness = 0.18f, ao = 0.0f)
         val cheekMi = createPlushMat(0.95f, 0.68f, 0.68f, sheen = 0.35f, roughness = 0.90f, ao = 0.10f)
         val creamBellyMi = createPlushMat(0.97f, 0.94f, 0.89f, sheen = 0.55f, roughness = 0.92f, ao = 0.20f)
 
-        // Body 5 (Plush 0): Mochi Cat (Dusty Rose Round Ball + Spring Bone Cat Ears)
+        // Body 5 (Plush 0): Mochi Cat (0.75x Dusty Rose Round Ball + Spring Bone Cat Ears)
         run {
             val root = createDynamicRoot()
             bodyRootEntities[NativeClawPhysics.BODY_PLUSH_0] = root
             val roseMi = createPlushMat(0.87f, 0.60f, 0.59f, sheen = 0.62f, roughness = 0.91f, ao = 0.28f)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.114f, 0.094f, 0.114f), roseMi, identityMatrix())
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.074f, 0.056f, 0.036f), creamBellyMi, translationMatrix(0f, -0.022f, 0.088f))
-            // Face buttons
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.011f, 0.011f, 0.011f, 10, 14), eyeMi, translationMatrix(-0.038f, 0.024f, 0.104f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.011f, 0.011f, 0.011f, 10, 14), eyeMi, translationMatrix(+0.038f, 0.024f, 0.104f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.016f, 0.010f, 0.008f, 8, 12), cheekMi, translationMatrix(-0.058f, 0.006f, 0.098f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.016f, 0.010f, 0.008f, 8, 12), cheekMi, translationMatrix(+0.058f, 0.006f, 0.098f))
-            // Spring-bone ears
-            val earL = addSpringChild(root, 0, floatArrayOf(-0.052f, 0.086f, 0.015f), floatArrayOf(0f, 0f, 18f), 0.75f,
-                MeshBuilder.createEllipsoid(engine, 0.022f, 0.034f, 0.018f, 10, 14), roseMi)
-            val earR = addSpringChild(root, 0, floatArrayOf(+0.052f, 0.086f, 0.015f), floatArrayOf(0f, 0f, -18f), 0.75f,
-                MeshBuilder.createEllipsoid(engine, 0.022f, 0.034f, 0.018f, 10, 14), roseMi)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.085f, 0.070f, 0.085f), roseMi, identityMatrix())
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.055f, 0.042f, 0.027f), creamBellyMi, translationMatrix(0f, -0.016f, 0.066f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0085f, 0.0085f, 0.0085f, 10, 14), eyeMi, translationMatrix(-0.028f, 0.018f, 0.078f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0085f, 0.0085f, 0.0085f, 10, 14), eyeMi, translationMatrix(+0.028f, 0.018f, 0.078f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.012f, 0.0075f, 0.006f, 8, 12), cheekMi, translationMatrix(-0.043f, 0.004f, 0.073f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.012f, 0.0075f, 0.006f, 8, 12), cheekMi, translationMatrix(+0.043f, 0.004f, 0.073f))
+            val earL = addSpringChild(root, 0, floatArrayOf(-0.039f, 0.064f, 0.011f), floatArrayOf(0f, 0f, 18f), 0.75f,
+                MeshBuilder.createEllipsoid(engine, 0.017f, 0.026f, 0.014f, 10, 14), roseMi)
+            val earR = addSpringChild(root, 0, floatArrayOf(+0.039f, 0.064f, 0.011f), floatArrayOf(0f, 0f, -18f), 0.75f,
+                MeshBuilder.createEllipsoid(engine, 0.017f, 0.026f, 0.014f, 10, 14), roseMi)
             tm.getInstance(earL); tm.getInstance(earR)
         }
 
-        // Body 6 (Plush 1): Lop-Ear Bunny (Warm Honey Body + Narrow Neck + Long Sage Spring Bone Ears)
+        // Body 6 (Plush 1): Lop-Ear Bunny (0.75x Warm Honey + Narrow Neck + Long Sage Spring Bone Ears)
         run {
             val root = createDynamicRoot()
             bodyRootEntities[NativeClawPhysics.BODY_PLUSH_1] = root
             val honeyMi = createPlushMat(0.93f, 0.78f, 0.50f, sheen = 0.65f, roughness = 0.91f, ao = 0.28f)
             val sageEarMi = createPlushMat(0.62f, 0.77f, 0.65f, sheen = 0.58f, roughness = 0.92f, ao = 0.24f)
-            // Lower torso, narrow neck, round head
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.070f, 0.076f, 0.068f), honeyMi, translationMatrix(0f, -0.055f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.045f, 0.048f, 0.026f), creamBellyMi, translationMatrix(0f, -0.055f, 0.054f))
-            addDynamicChild(root, MeshBuilder.createCylinder(engine, 0.034f, 0.042f, 16), honeyMi, translationMatrix(0f, 0.025f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.062f, 0.062f, 0.062f), honeyMi, translationMatrix(0f, 0.086f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.010f, 0.010f, 0.010f, 10, 14), eyeMi, translationMatrix(-0.024f, 0.096f, 0.055f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.010f, 0.010f, 0.010f, 10, 14), eyeMi, translationMatrix(+0.024f, 0.096f, 0.055f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.012f, 0.008f, 0.008f, 8, 12), cheekMi, translationMatrix(0f, 0.082f, 0.060f))
-            // Long drooping ears with expressive Spring Bone swing!
-            addSpringChild(root, 1, floatArrayOf(-0.072f, 0.060f, -0.01f), floatArrayOf(0f, 0f, 28f), 1.35f,
-                MeshBuilder.createEllipsoid(engine, 0.026f, 0.082f, 0.022f, 12, 16), sageEarMi)
-            addSpringChild(root, 1, floatArrayOf(+0.072f, 0.060f, -0.01f), floatArrayOf(0f, 0f, -28f), 1.35f,
-                MeshBuilder.createEllipsoid(engine, 0.026f, 0.082f, 0.022f, 12, 16), sageEarMi)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.052f, 0.057f, 0.051f), honeyMi, translationMatrix(0f, -0.041f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.034f, 0.036f, 0.020f), creamBellyMi, translationMatrix(0f, -0.041f, 0.041f))
+            addDynamicChild(root, MeshBuilder.createCylinder(engine, 0.026f, 0.032f, 16), honeyMi, translationMatrix(0f, 0.019f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.047f, 0.047f, 0.047f), honeyMi, translationMatrix(0f, 0.065f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(-0.018f, 0.072f, 0.042f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(+0.018f, 0.072f, 0.042f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.009f, 0.006f, 0.006f, 8, 12), cheekMi, translationMatrix(0f, 0.062f, 0.046f))
+            addSpringChild(root, 1, floatArrayOf(-0.054f, 0.045f, -0.008f), floatArrayOf(0f, 0f, 28f), 1.35f,
+                MeshBuilder.createEllipsoid(engine, 0.020f, 0.062f, 0.017f, 12, 16), sageEarMi)
+            addSpringChild(root, 1, floatArrayOf(+0.054f, 0.045f, -0.008f), floatArrayOf(0f, 0f, -28f), 1.35f,
+                MeshBuilder.createEllipsoid(engine, 0.020f, 0.062f, 0.017f, 12, 16), sageEarMi)
         }
 
-        // Body 7 (Plush 2): Chubby Bear (Oat Milk Body + Warm Terracotta Scarf + Stubby Limbs)
+        // Body 7 (Plush 2): Chubby Bear (0.75x Oat Milk + Terracotta Scarf + 4 Stubby Limbs)
         run {
             val root = createDynamicRoot()
             bodyRootEntities[NativeClawPhysics.BODY_PLUSH_2] = root
             val oatMi = createPlushMat(0.88f, 0.82f, 0.72f, sheen = 0.58f, roughness = 0.92f, ao = 0.30f)
             val scarfMi = createPlushMat(0.84f, 0.51f, 0.45f, sheen = 0.45f, roughness = 0.88f, ao = 0.22f)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.078f, 0.086f, 0.076f), oatMi, translationMatrix(0f, -0.032f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.068f, 0.068f, 0.068f), oatMi, translationMatrix(0f, 0.082f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.032f, 0.024f, 0.024f), creamBellyMi, translationMatrix(0f, 0.070f, 0.056f))
-            addDynamicChild(root, MeshBuilder.createCylinder(engine, 0.058f, 0.024f, 20), scarfMi, translationMatrix(0f, 0.026f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.010f, 0.010f, 0.010f, 10, 14), eyeMi, translationMatrix(-0.026f, 0.092f, 0.060f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.010f, 0.010f, 0.010f, 10, 14), eyeMi, translationMatrix(+0.026f, 0.092f, 0.060f))
-            // 4 stubby limbs
-            val armL = FloatArray(16).apply { Matrix.setIdentityM(this, 0); Matrix.translateM(this, 0, -0.084f, 0.002f, 0.018f); Matrix.rotateM(this, 0, 52f, 0f, 0f, 1f) }
-            val armR = FloatArray(16).apply { Matrix.setIdentityM(this, 0); Matrix.translateM(this, 0, +0.084f, 0.002f, 0.018f); Matrix.rotateM(this, 0, -52f, 0f, 0f, 1f) }
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.028f, 0.050f, 0.028f, 10, 14), oatMi, armL)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.028f, 0.050f, 0.028f, 10, 14), oatMi, armR)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.030f, 0.044f, 0.032f, 10, 14), oatMi, translationMatrix(-0.044f, -0.108f, 0.025f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.030f, 0.044f, 0.032f, 10, 14), oatMi, translationMatrix(+0.044f, -0.108f, 0.025f))
-            // Round bear ears with gentle spring wiggle
-            addSpringChild(root, 2, floatArrayOf(-0.052f, 0.136f, 0f), floatArrayOf(0f, 0f, 0f), 0.65f,
-                MeshBuilder.createEllipsoid(engine, 0.024f, 0.024f, 0.018f, 10, 14), oatMi)
-            addSpringChild(root, 2, floatArrayOf(+0.052f, 0.136f, 0f), floatArrayOf(0f, 0f, 0f), 0.65f,
-                MeshBuilder.createEllipsoid(engine, 0.024f, 0.024f, 0.018f, 10, 14), oatMi)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.058f, 0.065f, 0.057f), oatMi, translationMatrix(0f, -0.024f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.051f, 0.051f, 0.051f), oatMi, translationMatrix(0f, 0.062f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.024f, 0.018f, 0.018f), creamBellyMi, translationMatrix(0f, 0.053f, 0.042f))
+            addDynamicChild(root, MeshBuilder.createCylinder(engine, 0.044f, 0.018f, 20), scarfMi, translationMatrix(0f, 0.020f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(-0.020f, 0.070f, 0.045f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(+0.020f, 0.070f, 0.045f))
+            val armL = FloatArray(16).apply { Matrix.setIdentityM(this, 0); Matrix.translateM(this, 0, -0.063f, 0.002f, 0.014f); Matrix.rotateM(this, 0, 52f, 0f, 0f, 1f) }
+            val armR = FloatArray(16).apply { Matrix.setIdentityM(this, 0); Matrix.translateM(this, 0, +0.063f, 0.002f, 0.014f); Matrix.rotateM(this, 0, -52f, 0f, 0f, 1f) }
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.021f, 0.038f, 0.021f, 10, 14), oatMi, armL)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.021f, 0.038f, 0.021f, 10, 14), oatMi, armR)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.022f, 0.033f, 0.024f, 10, 14), oatMi, translationMatrix(-0.033f, -0.081f, 0.019f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.022f, 0.033f, 0.024f, 10, 14), oatMi, translationMatrix(+0.033f, -0.081f, 0.019f))
+            addSpringChild(root, 2, floatArrayOf(-0.039f, 0.102f, 0f), floatArrayOf(0f, 0f, 0f), 0.65f,
+                MeshBuilder.createEllipsoid(engine, 0.018f, 0.018f, 0.014f, 10, 14), oatMi)
+            addSpringChild(root, 2, floatArrayOf(+0.039f, 0.102f, 0f), floatArrayOf(0f, 0f, 0f), 0.65f,
+                MeshBuilder.createEllipsoid(engine, 0.018f, 0.018f, 0.014f, 10, 14), oatMi)
         }
 
-        // Body 8 (Plush 3): Flat Pancake Whale (Misty Slate-Blue Cushion + Spring Bone Tail Fin)
+        // Body 8 (Plush 3): Flat Pancake Whale (0.75x Misty Slate-Blue + Spring Bone Tail Fin)
         run {
             val root = createDynamicRoot()
             bodyRootEntities[NativeClawPhysics.BODY_PLUSH_3] = root
             val whaleMi = createPlushMat(0.58f, 0.72f, 0.83f, sheen = 0.56f, roughness = 0.88f, ao = 0.25f)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.162f, 0.036f, 0.138f), whaleMi, identityMatrix())
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.134f, 0.021f, 0.112f), creamBellyMi, translationMatrix(0f, -0.017f, 0.008f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.010f, 0.010f, 0.010f, 10, 14), eyeMi, translationMatrix(-0.078f, 0.008f, 0.110f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.010f, 0.010f, 0.010f, 10, 14), eyeMi, translationMatrix(+0.078f, 0.008f, 0.110f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.014f, 0.007f, 0.008f, 8, 12), cheekMi, translationMatrix(-0.096f, -0.002f, 0.096f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.014f, 0.007f, 0.008f, 8, 12), cheekMi, translationMatrix(+0.096f, -0.002f, 0.096f))
-            // Spring-bone flapping tail fin
-            addSpringChild(root, 3, floatArrayOf(0f, 0.010f, -0.152f), floatArrayOf(12f, 0f, 0f), 1.25f,
-                MeshBuilder.createEllipsoid(engine, 0.068f, 0.015f, 0.050f, 10, 14), whaleMi)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.122f, 0.028f, 0.104f), whaleMi, identityMatrix())
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.100f, 0.016f, 0.084f), creamBellyMi, translationMatrix(0f, -0.013f, 0.006f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(-0.058f, 0.006f, 0.083f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(+0.058f, 0.006f, 0.083f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.011f, 0.0055f, 0.006f, 8, 12), cheekMi, translationMatrix(-0.072f, -0.002f, 0.072f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.011f, 0.0055f, 0.006f, 8, 12), cheekMi, translationMatrix(+0.072f, -0.002f, 0.072f))
+            addSpringChild(root, 3, floatArrayOf(0f, 0.008f, -0.114f), floatArrayOf(12f, 0f, 0f), 1.25f,
+                MeshBuilder.createEllipsoid(engine, 0.051f, 0.012f, 0.038f, 10, 14), whaleMi)
         }
     }
 
-    /**
-     * Applies interpolated 120Hz Jolt Physics rigid-body poses and secondary Spring Bone angles.
-     */
     fun applyPhysicsSnapshot(snapshotBuffer: FloatArray, springSolver: SpringBoneSolver) {
         val tm = engine.transformManager
         tm.openLocalTransformTransaction()
 
         for (i in 0 until NativeClawPhysics.BODY_COUNT) {
             val base = i * 7
-            val px = snapshotBuffer[base]
-            val py = snapshotBuffer[base + 1]
-            val pz = snapshotBuffer[base + 2]
-            val qx = snapshotBuffer[base + 3]
-            val qy = snapshotBuffer[base + 4]
-            val qz = snapshotBuffer[base + 5]
-            val qw = snapshotBuffer[base + 6]
-
-            composePoseMatrix(px, py, pz, qx, qy, qz, qw, tmpMat)
+            composePoseMatrix(
+                snapshotBuffer[base],
+                snapshotBuffer[base + 1],
+                snapshotBuffer[base + 2],
+                snapshotBuffer[base + 3],
+                snapshotBuffer[base + 4],
+                snapshotBuffer[base + 5],
+                snapshotBuffer[base + 6],
+                tmpMat
+            )
             val inst = tm.getInstance(bodyRootEntities[i])
             if (inst != 0) tm.setTransform(inst, tmpMat)
         }
@@ -523,11 +640,11 @@ class ClawMachineScene(
         val bridgeInst = tm.getInstance(gantryBridgeEntity)
         if (bridgeInst != 0) {
             Matrix.setIdentityM(tmpMat, 0)
-            Matrix.translateM(tmpMat, 0, 0f, railY + 0.02f, gz)
+            Matrix.translateM(tmpMat, 0, 0f, railY + 0.015f, gz)
             tm.setTransform(bridgeInst, tmpMat)
         }
 
-        // Dynamically orient & stretch the steel cable from Gantry bottom to Claw Hub top!
+        // Dynamically orient & stretch steel cable from Gantry bottom to Claw Hub top
         val hx = snapshotBuffer[7]
         val hy = snapshotBuffer[8]
         val hz = snapshotBuffer[9]
@@ -536,13 +653,12 @@ class ClawMachineScene(
         val hqz = snapshotBuffer[12]
         val hqw = snapshotBuffer[13]
 
-        // Rotate Hub local attach offset (0, +0.04, 0) into world space
-        val attachHx = hx + 2f * (hqx * hqy - hqw * hqz) * 0.04f
-        val attachHy = hy + (1f - 2f * (hqx * hqx + hqz * hqz)) * 0.04f
-        val attachHz = hz + 2f * (hqy * hqz + hqw * hqx) * 0.04f
-        updateCableTransform(gx, gy - 0.025f, gz, attachHx, attachHy, attachHz)
+        val attachHx = hx + 2f * (hqx * hqy - hqw * hqz) * 0.030f
+        val attachHy = hy + (1f - 2f * (hqx * hqx + hqz * hqz)) * 0.030f
+        val attachHz = hz + 2f * (hqy * hqz + hqw * hqx) * 0.030f
+        updateCableTransform(gx, gy - 0.020f, gz, attachHx, attachHy, attachHz)
 
-        // Apply secondary Spring Bone deflections to plush ears & fins
+        // Apply secondary Spring Bone deflections
         for (att in springAttachments) {
             val inst = tm.getInstance(att.entity)
             if (inst == 0) continue
@@ -568,10 +684,8 @@ class ClawMachineScene(
         val ny = dy / len
         val nz = dz / len
 
-        // Rotate unit Y (0, 1, 0) onto (nx, ny, nz)
         Matrix.setIdentityM(tmpMat, 0)
         Matrix.translateM(tmpMat, 0, (x0 + x1) * 0.5f, (y0 + y1) * 0.5f, (z0 + z1) * 0.5f)
-        // Cross((0,1,0), (nx,ny,nz)) = (nz, 0, -nx)
         val axisX = nz
         val axisZ = -nx
         val axisLen = sqrt(axisX * axisX + axisZ * axisZ)

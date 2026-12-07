@@ -88,7 +88,8 @@ object KooimaProjection {
     }
 
     /**
-     * Computes generalized off-axis projection from physical eye coordinates (in meters, screen-center frame).
+     * Computes generalized off-axis projection from physical eye coordinates (in meters, screen-center frame)
+     * using strict 1:1 physical viewing ratio (d / W_s).
      */
     fun computeFromPhysicalEye(
         physicalScreenWidthMeters: Double,
@@ -107,6 +108,49 @@ object KooimaProjection {
         return computeGeneral(
             aperture = aperture,
             eyeWorld = eyeWorld,
+            nearRequested = nearVirtual,
+            farRequested = farVirtual
+        )
+    }
+
+    /**
+     * Computes exact Robert Kooima off-axis projection calibrated for a smartphone diorama window.
+     *
+     * On a ~68mm wide phone held at ~450mm, raw d/W = 6.6 yields an 8.6 deg telephoto frustum
+     * that perceives as flat oblique shearing. By preserving the viewer's EXACT physical viewing
+     * angles (ex/ez, ey/ez) and physical depth modulation (ez / nominalViewingDistMeters) at a
+     * natural showcase window distance (windowDepthRatio * W_v, ~30 deg HFoV), this produces
+     * rich vanishing-point 3D depth while maintaining mathematically EXACT zero-parallax lock on z = 0.
+     */
+    fun computeForDioramaWindow(
+        physicalScreenWidthMeters: Double,
+        physicalScreenHeightMeters: Double,
+        eyePhysicalMeters: Vec3,
+        virtualWidthMeters: Double = DEFAULT_VIRTUAL_WIDTH_M,
+        nominalViewingDistanceMeters: Double = 0.45,
+        windowDepthRatio: Double = 1.85,
+        parallaxAngleGain: Double = 1.0,
+        nearVirtual: Double = 0.05,
+        farVirtual: Double = 25.0
+    ): OffAxisCameraMatrices {
+        val aperture = createScreenAperture(
+            physicalWidthMeters = physicalScreenWidthMeters,
+            physicalHeightMeters = physicalScreenHeightMeters,
+            virtualWidthMeters = virtualWidthMeters
+        )
+        val ezPhys = eyePhysicalMeters.z.toDouble().coerceIn(0.20, 1.00)
+        val tanX = (eyePhysicalMeters.x.toDouble() / ezPhys) * parallaxAngleGain
+        val tanY = (eyePhysicalMeters.y.toDouble() / ezPhys) * parallaxAngleGain
+
+        // Real physical lean-in / lean-back modulates virtual eye distance naturally around d0.
+        val depthRatio = (ezPhys / nominalViewingDistanceMeters).coerceIn(0.60, 1.65)
+        val ezWorld = virtualWidthMeters * windowDepthRatio * depthRatio
+        val exWorld = ezWorld * tanX
+        val eyWorld = ezWorld * tanY
+
+        return computeGeneral(
+            aperture = aperture,
+            eyeWorld = Vec3d(exWorld, eyWorld, ezWorld),
             nearRequested = nearVirtual,
             farRequested = farVirtual
         )
