@@ -1,0 +1,265 @@
+package com.amazingfish.prizeclaw3d.render
+
+import android.content.Context
+import android.os.SystemClock
+import android.view.Choreographer
+import android.view.Surface
+import android.view.SurfaceView
+import com.amazingfish.prizeclaw3d.haptics.ClawHaptics
+import com.amazingfish.prizeclaw3d.math.KooimaProjection
+import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
+import com.amazingfish.prizeclaw3d.physics.SpringBoneSolver
+import com.amazingfish.prizeclaw3d.tracking.AndroidDeviceCalibration
+import com.amazingfish.prizeclaw3d.tracking.HeadTrackerController
+import com.amazingfish.prizeclaw3d.tracking.ScreenPhysicalSpec
+import com.google.android.filament.Camera
+import com.google.android.filament.ColorGrading
+import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
+import com.google.android.filament.Filament
+import com.google.android.filament.Renderer
+import com.google.android.filament.Scene
+import com.google.android.filament.SwapChain
+import com.google.android.filament.ToneMapper
+import com.google.android.filament.View
+import com.google.android.filament.Viewport
+import com.google.android.filament.android.DisplayHelper
+import com.google.android.filament.android.UiHelper
+import com.google.android.filament.utils.Utils
+
+/**
+ * 60fps Filament renderer combining:
+ *  - Linear lighting + ACES Filmic tone mapping
+ *  - Per-frame Robert Kooima asymmetric off-axis projection from [HeadTrackerController]
+ *  - 120Hz fixed-timestep Jolt Physics ([NativeClawPhysics]) + render interpolation
+ *  - Secondary Spring Bone plush elasticity ([SpringBoneSolver])
+ *  - Android VibrationEffect haptics ([ClawHaptics])
+ */
+class FilamentRenderer(
+    private val context: Context,
+    private val surfaceView: SurfaceView,
+    private val trackerController: HeadTrackerController,
+    private val onScreenSpecUpdated: (ScreenPhysicalSpec) -> Unit
+) : Choreographer.FrameCallback {
+
+    companion object {
+        init {
+            // Utils.init() invokes Filament.init() AND loads libfilament-utils-jni.so required by KTX1Loader!
+            Utils.init()
+        }
+    }
+
+    data class GameStatusSnapshot(
+        val phase: NativeClawPhysics.GamePhase,
+        val totalAttempts: Int,
+        val totalWins: Int,
+        val lastWonPlushIndex: Int
+    )
+
+    private val choreographer = Choreographer.getInstance()
+    private val displayHelper = DisplayHelper(context)
+    private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
+
+    private val physics = NativeClawPhysics(seed = 2026)
+    private val springSolver = SpringBoneSolver()
+    private val haptics = ClawHaptics(context)
+
+    private lateinit var engine: Engine
+    private lateinit var renderer: Renderer
+    private lateinit var scene: Scene
+    private lateinit var view: View
+    private lateinit var camera: Camera
+    private lateinit var colorGrading: ColorGrading
+    private lateinit var clawScene: ClawMachineScene
+
+    private var cameraEntity: Int = 0
+    private var swapChain: SwapChain? = null
+    private var isRunning = false
+    private var lastFrameNanos = 0L
+
+    @Volatile
+    var screenSpec: ScreenPhysicalSpec = AndroidDeviceCalibration.readScreenSpec(context, 0, 0)
+        private set
+
+    @Volatile
+    var gameStatus: GameStatusSnapshot = GameStatusSnapshot(
+        phase = NativeClawPhysics.GamePhase.IDLE_OBSERVE,
+        totalAttempts = 0,
+        totalWins = 0,
+        lastWonPlushIndex = -1
+    )
+        private set
+
+    @Volatile
+    private var overrideScreenWidthMm: Float? = null
+
+    fun init() {
+        engine = Engine.create()
+        renderer = engine.createRenderer()
+        scene = engine.createScene()
+        view = engine.createView()
+        cameraEntity = EntityManager.get().create()
+        camera = engine.createCamera(cameraEntity)
+        camera.setExposure(16.0f, 1.0f / 125.0f, 100.0f)
+
+        // Strict Linear color space + ACES Filmic tone mapping per engineering spec.
+        colorGrading = ColorGrading.Builder()
+            .toneMapper(ToneMapper.ACES())
+            .build(engine)
+
+        view.scene = scene
+        view.camera = camera
+        view.colorGrading = colorGrading
+        view.antiAliasing = View.AntiAliasing.FXAA
+        view.dithering = View.Dithering.TEMPORAL
+        view.setShadowingEnabled(true)
+
+        renderer.clearOptions = renderer.clearOptions.apply {
+            clear = true
+            clearColor = floatArrayOf(0.10f, 0.09f, 0.08f, 1.0f)
+        }
+
+        clawScene = ClawMachineScene(engine, scene, context.assets)
+        clawScene.initMaterialsAndLighting()
+
+        uiHelper.renderCallback = object : UiHelper.RendererCallback {
+            override fun onNativeWindowChanged(surface: Surface) {
+                swapChain?.let { engine.destroySwapChain(it) }
+                swapChain = engine.createSwapChain(surface)
+                surfaceView.display?.let { displayHelper.attach(renderer, it) }
+            }
+
+            override fun onDetachedFromSurface() {
+                displayHelper.detach()
+                swapChain?.let {
+                    engine.destroySwapChain(it)
+                    engine.flushAndWait()
+                }
+                swapChain = null
+            }
+
+            override fun onResized(width: Int, height: Int) {
+                view.viewport = Viewport(0, 0, width, height)
+                updateScreenCalibration(width, height)
+            }
+        }
+        uiHelper.attachTo(surfaceView)
+    }
+
+    fun setJoystickInput(moveX: Float, moveZ: Float) {
+        physics.setJoystick(moveX, moveZ)
+    }
+
+    fun triggerDrop() {
+        physics.triggerDrop()
+    }
+
+    fun resetPlushies() {
+        physics.resetPlushies((SystemClock.uptimeMillis() and 0xFFFF).toInt())
+    }
+
+    fun setOverrideScreenWidthMm(widthMm: Float?) {
+        overrideScreenWidthMm = widthMm
+        val vp = view.viewport
+        if (vp.width > 0 && vp.height > 0) {
+            updateScreenCalibration(vp.width, vp.height)
+        }
+    }
+
+    private fun updateScreenCalibration(widthPx: Int, heightPx: Int) {
+        val spec = AndroidDeviceCalibration.readScreenSpec(
+            context = context,
+            surfaceWidthPx = widthPx,
+            surfaceHeightPx = heightPx,
+            overrideWidthMm = overrideScreenWidthMm
+        )
+        screenSpec = spec
+        val aperture = KooimaProjection.createScreenAperture(
+            physicalWidthMeters = spec.widthMeters,
+            physicalHeightMeters = spec.heightMeters
+        )
+        clawScene.rebuildCabinetForAperture(
+            virtualWidth = aperture.width.toFloat(),
+            virtualHeight = aperture.height.toFloat()
+        )
+        onScreenSpecUpdated(spec)
+    }
+
+    fun resume() {
+        if (isRunning) return
+        isRunning = true
+        lastFrameNanos = SystemClock.elapsedRealtimeNanos()
+        choreographer.postFrameCallback(this)
+    }
+
+    fun pause() {
+        isRunning = false
+        choreographer.removeFrameCallback(this)
+    }
+
+    fun destroy() {
+        pause()
+        uiHelper.detach()
+        clawScene.destroy()
+        physics.destroy()
+        engine.destroyColorGrading(colorGrading)
+        engine.destroyRenderer(renderer)
+        engine.destroyView(view)
+        engine.destroyScene(scene)
+        engine.destroyCameraComponent(cameraEntity)
+        EntityManager.get().destroy(cameraEntity)
+        engine.destroy()
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!isRunning) return
+        choreographer.postFrameCallback(this)
+
+        val sc = swapChain ?: return
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        val dtSec = if (lastFrameNanos == 0L) {
+            1f / 60f
+        } else {
+            ((nowNanos - lastFrameNanos) * 1e-9).toFloat().coerceIn(1e-4f, 0.05f)
+        }
+        lastFrameNanos = nowNanos
+
+        // 1. Step 120Hz Jolt Physics + render interpolation + Spring Bones + tactile haptics.
+        val snapBuf = physics.step(dtSec)
+        springSolver.stepFromSnapshot(snapBuf, dtSec)
+        clawScene.applyPhysicsSnapshot(snapBuf, springSolver)
+        haptics.processPhysicsEvents(physics.hapticBits(), physics.motorSpeedNorm())
+
+        gameStatus = GameStatusSnapshot(
+            phase = physics.phase(),
+            totalAttempts = physics.totalAttempts(),
+            totalWins = physics.totalWins(),
+            lastWonPlushIndex = physics.lastWonPlushIndex()
+        )
+
+        // 2. Sample 1-Euro + gyro-predicted physical 3D eye coordinate (meters, screen center).
+        val fused = trackerController.sampleEyeForRender(nowNanos)
+
+        // 3. Compute exact Robert Kooima off-axis projection calibrated for smartphone diorama window
+        // (eliminates 8.6-deg telephoto oblique shear while maintaining mathematically exact z=0 lock!).
+        val matrices = KooimaProjection.computeForDioramaWindow(
+            physicalScreenWidthMeters = screenSpec.widthMeters,
+            physicalScreenHeightMeters = screenSpec.heightMeters,
+            eyePhysicalMeters = fused.eyeScreenMeters,
+            windowDepthRatio = 1.85,
+            parallaxAngleGain = 1.0,
+            nearVirtual = 0.05,
+            farVirtual = 25.0
+        )
+
+        // 4. Apply exact asymmetric frustum + screen-aligned camera model matrix (NO LookAt!).
+        camera.setCustomProjection(matrices.projectionMatrix, matrices.near, matrices.far)
+        camera.setModelMatrix(matrices.cameraModelMatrix)
+
+        // 5. Render frame.
+        if (renderer.beginFrame(sc, frameTimeNanos)) {
+            renderer.render(view)
+            renderer.endFrame()
+        }
+    }
+}

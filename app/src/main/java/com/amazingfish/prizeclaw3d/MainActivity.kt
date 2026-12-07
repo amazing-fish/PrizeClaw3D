@@ -1,0 +1,367 @@
+package com.amazingfish.prizeclaw3d
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.SurfaceView
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.amazingfish.prizeclaw3d.math.Vec3
+import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
+import com.amazingfish.prizeclaw3d.render.FilamentRenderer
+import com.amazingfish.prizeclaw3d.tracking.EyeTrackingMode
+import com.amazingfish.prizeclaw3d.tracking.HeadTrackerController
+import com.amazingfish.prizeclaw3d.ui.JoystickView
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Full Vertical Slice Entry Activity:
+ * Combines real Kooima off-axis head tracking, 120Hz Jolt Physics 3-prong claw mechanics,
+ * 4 structurally distinct plush toys, Spring Bone elasticity, cozy Filament rendering,
+ * Android VibrationEffect haptics, and real-time optical/performance telemetry HUD.
+ */
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var hudCard: LinearLayout
+    private lateinit var hudText: TextView
+    private lateinit var scoreBadge: TextView
+    private lateinit var phaseLabel: TextView
+    private lateinit var joystick: JoystickView
+    private lateinit var btnDropClaw: Button
+    private lateinit var btnResetJitter: Button
+    private lateinit var btnResetPlush: Button
+    private lateinit var btnRecordTrace: Button
+    private lateinit var btnToggleSim: Button
+    private lateinit var btnToggleHud: Button
+
+    private lateinit var trackerController: HeadTrackerController
+    private lateinit var filamentRenderer: FilamentRenderer
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var hudVisible = true
+    private var touchSimEnabled = false
+    private var simEyeMeters = Vec3(0f, 0.02f, 0.45f)
+    private var cameraPermissionGranted = false
+    private var initialized = false
+    private var lastTraceStatus: String = ""
+
+    private val plushDisplayNames = arrayOf("Mochi Cat", "Lop Bunny", "Chubby Bear", "Pancake Whale")
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        cameraPermissionGranted = granted
+        if (!initialized) return@registerForActivityResult
+        if (granted) {
+            trackerController.start(this, filamentRenderer.screenSpec, cameraPermissionGranted = true)
+        } else {
+            setTouchSimMode(true)
+        }
+    }
+
+    private val hudRefreshRunnable = object : Runnable {
+        override fun run() {
+            if (!initialized) return
+            updateHudAndGameUi()
+            mainHandler.postDelayed(this, 100L)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        try {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            setContentView(R.layout.activity_main)
+            hideSystemBars()
+
+            surfaceView = findViewById(R.id.filamentSurfaceView)
+            hudCard = findViewById(R.id.telemetryHudCard)
+            hudText = findViewById(R.id.hudTelemetryText)
+            scoreBadge = findViewById(R.id.scoreBadge)
+            phaseLabel = findViewById(R.id.phaseLabel)
+            joystick = findViewById(R.id.clawJoystick)
+            btnDropClaw = findViewById(R.id.btnDropClaw)
+            btnResetJitter = findViewById(R.id.btnResetJitter)
+            btnResetPlush = findViewById(R.id.btnResetPlush)
+            btnRecordTrace = findViewById(R.id.btnRecordTrace)
+            btnToggleSim = findViewById(R.id.btnToggleSim)
+            btnToggleHud = findViewById(R.id.btnToggleHud)
+
+            trackerController = HeadTrackerController(this)
+            filamentRenderer = FilamentRenderer(
+                context = this,
+                surfaceView = surfaceView,
+                trackerController = trackerController,
+                onScreenSpecUpdated = { spec ->
+                    if (cameraPermissionGranted) {
+                        trackerController.start(this, spec, cameraPermissionGranted = true)
+                    }
+                }
+            )
+            filamentRenderer.init()
+            initialized = true
+
+            joystick.onMoveListener = { mx, mz ->
+                filamentRenderer.setJoystickInput(mx, mz)
+            }
+
+            btnDropClaw.setOnClickListener {
+                filamentRenderer.triggerDrop()
+            }
+
+            btnResetJitter.setOnClickListener {
+                trackerController.telemetry.resetJitterWindow()
+            }
+
+            btnResetPlush.setOnClickListener {
+                filamentRenderer.resetPlushies()
+            }
+
+            btnRecordTrace.setOnClickListener {
+                toggleTraceRecording()
+            }
+
+            btnToggleSim.setOnClickListener {
+                setTouchSimMode(!touchSimEnabled)
+            }
+
+            btnToggleHud.setOnClickListener {
+                hudVisible = !hudVisible
+                hudCard.visibility = if (hudVisible) View.VISIBLE else View.GONE
+                btnToggleHud.setText(if (hudVisible) R.string.hud_toggle_hide else R.string.hud_toggle_show)
+            }
+
+            // Touch-drag eye simulation on open viewport when Touch Sim mode is active
+            surfaceView.setOnTouchListener { v, event ->
+                if (!touchSimEnabled) return@setOnTouchListener false
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        val nx = ((event.x / v.width.coerceAtLeast(1)) - 0.5f) * 2f
+                        val ny = (0.5f - (event.y / v.height.coerceAtLeast(1))) * 2f
+                        val z = 0.45f
+                        val maxLat = z * 0.70f // ~±35°
+                        simEyeMeters = Vec3(
+                            (nx * maxLat).coerceIn(-maxLat, maxLat),
+                            (ny * maxLat).coerceIn(-maxLat, maxLat),
+                            z
+                        )
+                        trackerController.fusion.setManualOverride(simEyeMeters)
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            cameraPermissionGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (!cameraPermissionGranted) {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        } catch (t: Throwable) {
+            showStartupErrorScreen(t)
+        }
+    }
+
+    private fun toggleTraceRecording() {
+        if (trackerController.traceRecorder.isRecording()) {
+            trackerController.stopTraceRecording()
+            return
+        }
+        val baseDir = getExternalFilesDir(null) ?: filesDir
+        val traceDir = File(baseDir, "traces")
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val outFile = File(traceDir, "trace_$stamp.jsonl")
+        val started = trackerController.startTraceRecording(outFile) { summary, err ->
+            mainHandler.post {
+                btnRecordTrace.setText(R.string.btn_record_trace)
+                if (summary != null) {
+                    lastTraceStatus = "Saved ${summary.file.name} (G:${summary.gyroCount} C:${summary.cameraCount})"
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "Trace saved: ${summary.file.name}\n(gyro=${summary.gyroCount}, cam=${summary.cameraCount})",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    lastTraceStatus = "Trace error: ${err?.message}"
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "Trace save failed: ${err?.message}",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+        if (started) {
+            lastTraceStatus = "Recording 15s JSONL..."
+            android.widget.Toast.makeText(
+                this,
+                "Recording 15s raw VIO trace...",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun showStartupErrorScreen(t: Throwable) {
+        val trace = android.util.Log.getStackTraceString(t)
+        android.util.Log.e("PrizeClaw3D", "Startup failure", t)
+        val scroll = android.widget.ScrollView(this).apply {
+            setBackgroundColor(android.graphics.Color.parseColor("#1B1816"))
+            setPadding(36, 96, 36, 48)
+        }
+        val tv = TextView(this).apply {
+            text = "PrizeClaw3D Startup Error (tap to copy):\n\n$trace"
+            setTextColor(android.graphics.Color.parseColor("#FFD2C4"))
+            textSize = 12f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setOnClickListener {
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("PrizeClaw3D Crash", trace))
+                android.widget.Toast.makeText(this@MainActivity, "Copied crash log", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        scroll.addView(tv)
+        setContentView(scroll)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!initialized) return
+        hideSystemBars()
+        filamentRenderer.resume()
+        trackerController.start(this, filamentRenderer.screenSpec, cameraPermissionGranted)
+        mainHandler.post(hudRefreshRunnable)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (!initialized) return
+        mainHandler.removeCallbacks(hudRefreshRunnable)
+        trackerController.stop()
+        filamentRenderer.pause()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (initialized) {
+            filamentRenderer.destroy()
+        }
+    }
+
+    private fun setTouchSimMode(enabled: Boolean) {
+        touchSimEnabled = enabled
+        if (enabled) {
+            trackerController.fusion.setManualOverride(simEyeMeters)
+            btnToggleSim.setText(R.string.btn_cam_track)
+        } else {
+            trackerController.fusion.setManualOverride(null)
+            btnToggleSim.setText(R.string.btn_touch_sim)
+        }
+    }
+
+    private fun updateHudAndGameUi() {
+        val gs = filamentRenderer.gameStatus
+        scoreBadge.text = String.format(Locale.US, "WINS %d / %d", gs.totalWins, gs.totalAttempts)
+
+        val isReady = gs.phase == NativeClawPhysics.GamePhase.IDLE_OBSERVE ||
+            gs.phase == NativeClawPhysics.GamePhase.MOVING_GANTRY
+        btnDropClaw.isEnabled = isReady
+        btnDropClaw.alpha = if (isReady) 1.0f else 0.55f
+
+        phaseLabel.text = if (gs.phase == NativeClawPhysics.GamePhase.RESULT_COOLDOWN && gs.lastWonPlushIndex in plushDisplayNames.indices) {
+            "GOT ${plushDisplayNames[gs.lastWonPlushIndex].uppercase(Locale.US)}!"
+        } else {
+            gs.phase.label
+        }
+
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        if (trackerController.traceRecorder.isRecording()) {
+            val remSec = trackerController.traceRecorder.remainingSeconds(nowNanos)
+            btnRecordTrace.text = String.format(Locale.US, "Stop %.0fs", remSec)
+        } else if (btnRecordTrace.text != getString(R.string.btn_record_trace)) {
+            btnRecordTrace.setText(R.string.btn_record_trace)
+        }
+
+        if (!hudVisible) return
+        val snap = trackerController.telemetry.snapshot(nowNanos)
+        val spec = filamentRenderer.screenSpec
+        val jitterOk = if (snap.jitter10sRmsMm < 1.2f) "PASS" else "HIGH"
+        val p99Ok = if (snap.renderP99Ms <= 16.6f || snap.renderP99Ms == 0f) "PASS" else "OVER"
+        val modeTag = when (snap.trackingMode) {
+            EyeTrackingMode.BINOCULAR -> "BINOC"
+            EyeTrackingMode.SINGLE_EYE_LEFT -> "1EYE-L"
+            EyeTrackingMode.SINGLE_EYE_RIGHT -> "1EYE-R"
+            EyeTrackingMode.CRANIAL_PNP -> "PNP"
+        }
+        val gyroTag = if (snap.oosmGyroActive) {
+            String.format(Locale.US, "OOSM %.0fHz", snap.gyroRateHz)
+        } else if (snap.gyroPredicted) {
+            "QUAT"
+        } else {
+            "OFF"
+        }
+        val traceSuffix = if (lastTraceStatus.isNotEmpty()) "\nTrace  : $lastTraceStatus" else ""
+
+        hudText.text = String.format(
+            Locale.US,
+            "Track  : %s (%s) | Yaw:%+4.1f°\n" +
+                "Gyro   : %s | MP:%s | FCal:%s\n" +
+                "Eye(mm): X=%+5.1f Y=%+5.1f Z=%5.1f\n" +
+                "Jitter : %.2f mm (%.1fs) [%s]\n" +
+                "Render : %.1f fps | P99=%.2fms [%s]\n" +
+                "CamFPS : %.1f fps | ExpLag=%.1fms\n" +
+                "Calib  : %.1fx%.1fmm (%s)%s",
+            snap.trackingState.name,
+            modeTag,
+            snap.yawDeg,
+            gyroTag,
+            snap.activeDelegate,
+            if (snap.faceCalibrated) "OK" else "...",
+            snap.eyeScreenMm.x,
+            snap.eyeScreenMm.y,
+            snap.eyeScreenMm.z,
+            snap.jitter10sRmsMm,
+            snap.jitterWindowSeconds,
+            jitterOk,
+            snap.renderFps,
+            snap.renderP99Ms,
+            p99Ok,
+            snap.trackingFps,
+            if (snap.cameraAgeMs.isFinite()) snap.cameraAgeMs else -1f,
+            spec.widthMeters * 1000.0,
+            spec.heightMeters * 1000.0,
+            if (snap.calibratedFromLensIntrinsic) "LENS" else "PHYS",
+            traceSuffix
+        )
+    }
+
+    private fun hideSystemBars() {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+}

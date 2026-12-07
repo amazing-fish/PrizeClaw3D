@@ -1,0 +1,32 @@
+material {
+    name : GrayboxLit,
+    shadingModel : lit,
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float,  name : roughness },
+        { type : float,  name : metallic },
+        { type : float3, name : sheenColor },
+        { type : float,  name : sheenRoughness },
+        { type : float,  name : aoStrength }
+    ],
+    requires : [
+        position,
+        uv0
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor.rgb = materialParams.baseColor;
+        material.roughness = materialParams.roughness;
+        material.metallic = materialParams.metallic;
+        material.sheenColor = materialParams.sheenColor;
+        material.sheenRoughness = materialParams.sheenRoughness;
+
+        // Subtle vertical ambient occlusion gradient for micro-diorama depth feel
+        vec2 uv = getUV0();
+        float gradAo = mix(1.0 - materialParams.aoStrength, 1.0, clamp(uv.y * 1.15, 0.0, 1.0));
+        material.ambientOcclusion = gradAo;
+    }
+}

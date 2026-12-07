@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">PrizeClaw 3D</string>
+    <string name="hud_toggle_hide">HUD Off</string>
+    <string name="hud_toggle_show">HUD On</string>
+    <string name="btn_reset_plush">Reset Plush</string>
+    <string name="btn_reset_jitter">10s Jitter</string>
+    <string name="btn_record_trace">Rec Trace 15s</string>
+    <string name="btn_touch_sim">Touch Sim</string>
+    <string name="btn_cam_track">Cam Track</string>
+    <string name="btn_drop_claw">DROP</string>
+</resources>

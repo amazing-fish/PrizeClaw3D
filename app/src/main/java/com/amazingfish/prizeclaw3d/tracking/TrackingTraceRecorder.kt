@@ -1,0 +1,617 @@
+package com.amazingfish.prizeclaw3d.tracking
+
+import com.amazingfish.prizeclaw3d.math.Vec3
+import java.io.BufferedWriter
+import java.io.File
+import java.io.FileWriter
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Lightweight, zero-external-dependency JSONL trace format and 15-second in-memory capture
+ * recorder for falsifiable offline regression testing of visual-inertial head tracking.
+ *
+ * Captures:
+ *  - Device/camera calibration metadata (`meta`)
+ *  - High-rate 200Hz+ raw gyroscope angular velocity samples (`gyro`)
+ *  - Front-camera landmark frames + hardware exposure midpoint timestamps (`cam`)
+ *  - 60fps rendered eye poses (`render`)
+ *
+ * Buffering in memory (~0.4 MB for 15 seconds) avoids disk I/O jitter during capture;
+ * the JSONL file is flushed once on a background thread when the 15s window completes.
+ */
+object TrackingTraceCodec {
+
+    data class TraceMeta(
+        val version: String,
+        val screenWidthMeters: Double,
+        val screenHeightMeters: Double,
+        val intrinsics: CameraIntrinsics,
+        val cameraOffsetMeters: Vec3,
+        val imageHorizontallyMirrored: Boolean
+    )
+
+    sealed class TraceEvent {
+        abstract val timestampBootNanos: Long
+
+        data class GyroEvent(
+            override val timestampBootNanos: Long,
+            val hwTimestampNanos: Long,
+            val wx: Float,
+            val wy: Float,
+            val wz: Float
+        ) : TraceEvent()
+
+        data class CameraEvent(
+            override val timestampBootNanos: Long, // Calibrated exposure midpoint on CLOCK_BOOTTIME
+            val arrivalBootNanos: Long,
+            val sensorHwTimestampNanos: Long,
+            val exposureTimeNanos: Long,
+            val observation: FaceObservation?
+        ) : TraceEvent()
+
+        data class RenderEvent(
+            override val timestampBootNanos: Long,
+            val eyeScreenMeters: Vec3,
+            val stateName: String
+        ) : TraceEvent()
+    }
+
+    data class ParsedTrace(
+        val meta: TraceMeta?,
+        val events: List<TraceEvent>
+    )
+
+    fun encodeMeta(meta: TraceMeta): String {
+        val k = meta.intrinsics
+        val o = meta.cameraOffsetMeters
+        return String.format(
+            Locale.US,
+            "{\"type\":\"meta\",\"v\":\"%s\",\"sw\":%.6f,\"sh\":%.6f," +
+                "\"fx\":%.3f,\"fy\":%.3f,\"cx\":%.3f,\"cy\":%.3f,\"iw\":%d,\"ih\":%d,\"cal\":%d," +
+                "\"ox\":%.5f,\"oy\":%.5f,\"oz\":%.5f,\"mir\":%d}",
+            meta.version,
+            meta.screenWidthMeters,
+            meta.screenHeightMeters,
+            k.fx, k.fy, k.cx, k.cy, k.imageWidthPx, k.imageHeightPx,
+            if (k.calibratedFromLensIntrinsic) 1 else 0,
+            o.x, o.y, o.z,
+            if (meta.imageHorizontallyMirrored) 1 else 0
+        )
+    }
+
+    fun encodeGyro(e: TraceEvent.GyroEvent): String {
+        return String.format(
+            Locale.US,
+            "{\"type\":\"gyro\",\"t\":%d,\"hw\":%d,\"wx\":%.6f,\"wy\":%.6f,\"wz\":%.6f}",
+            e.timestampBootNanos, e.hwTimestampNanos, e.wx, e.wy, e.wz
+        )
+    }
+
+    fun encodeCamera(e: TraceEvent.CameraEvent): String {
+        val sb = StringBuilder(384)
+        sb.append(
+            String.format(
+                Locale.US,
+                "{\"type\":\"cam\",\"t\":%d,\"arr\":%d,\"hw\":%d,\"exp\":%d,\"face\":%d",
+                e.timestampBootNanos,
+                e.arrivalBootNanos,
+                e.sensorHwTimestampNanos,
+                e.exposureTimeNanos,
+                if (e.observation != null) 1 else 0
+            )
+        )
+        val obs = e.observation
+        if (obs != null) {
+            appendLm(sb, "li", obs.leftIris)
+            appendLm(sb, "ri", obs.rightIris)
+            obs.leftIrisDiamPx?.let { sb.append(String.format(Locale.US, ",\"ld\":%.3f", it)) }
+            obs.rightIrisDiamPx?.let { sb.append(String.format(Locale.US, ",\"rd\":%.3f", it)) }
+            obs.leftOuterCorner?.let { appendLm(sb, "lo", it) }
+            obs.leftInnerCorner?.let { appendLm(sb, "ln", it) }
+            obs.rightInnerCorner?.let { appendLm(sb, "rn", it) }
+            obs.rightOuterCorner?.let { appendLm(sb, "ro", it) }
+            obs.nasion?.let { appendLm(sb, "na", it) }
+            obs.noseBridge?.let { appendLm(sb, "nb", it) }
+            obs.glabella?.let { appendLm(sb, "gl", it) }
+            val mat = obs.faceTransformColumnMajor4x4
+            if (mat != null && mat.size >= 16) {
+                sb.append(",\"m\":[")
+                for (i in 0 until 16) {
+                    if (i > 0) sb.append(',')
+                    sb.append(String.format(Locale.US, "%.5f", mat[i]))
+                }
+                sb.append(']')
+            }
+        }
+        sb.append('}')
+        return sb.toString()
+    }
+
+    fun encodeRender(e: TraceEvent.RenderEvent): String {
+        return String.format(
+            Locale.US,
+            "{\"type\":\"render\",\"t\":%d,\"x\":%.5f,\"y\":%.5f,\"z\":%.5f,\"st\":\"%s\"}",
+            e.timestampBootNanos,
+            e.eyeScreenMeters.x,
+            e.eyeScreenMeters.y,
+            e.eyeScreenMeters.z,
+            e.stateName
+        )
+    }
+
+    private fun appendLm(sb: StringBuilder, key: String, lm: Landmark2D) {
+        sb.append(String.format(Locale.US, ",\"%s\":[%.5f,%.5f]", key, lm.u, lm.v))
+    }
+
+    /**
+     * Parses a JSONL trace produced by [TrackingTraceRecorder] back into typed events for
+     * deterministic offline JVM replay.
+     */
+    fun parseLines(lines: Sequence<String>): ParsedTrace {
+        var meta: TraceMeta? = null
+        val events = ArrayList<TraceEvent>(1024)
+        for (rawLine in lines) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || !line.startsWith("{")) continue
+            when (extractString(line, "type")) {
+                "meta" -> {
+                    val intr = CameraIntrinsics(
+                        fx = extractFloat(line, "fx") ?: 520f,
+                        fy = extractFloat(line, "fy") ?: 520f,
+                        cx = extractFloat(line, "cx") ?: 240f,
+                        cy = extractFloat(line, "cy") ?: 320f,
+                        imageWidthPx = (extractLong(line, "iw") ?: 480L).toInt(),
+                        imageHeightPx = (extractLong(line, "ih") ?: 640L).toInt(),
+                        calibratedFromLensIntrinsic = (extractLong(line, "cal") ?: 0L) != 0L
+                    )
+                    meta = TraceMeta(
+                        version = extractString(line, "v") ?: "0.4.0",
+                        screenWidthMeters = extractDouble(line, "sw") ?: 0.068,
+                        screenHeightMeters = extractDouble(line, "sh") ?: 0.150,
+                        intrinsics = intr,
+                        cameraOffsetMeters = Vec3(
+                            extractFloat(line, "ox") ?: 0f,
+                            extractFloat(line, "oy") ?: 0f,
+                            extractFloat(line, "oz") ?: 0f
+                        ),
+                        imageHorizontallyMirrored = (extractLong(line, "mir") ?: 0L) != 0L
+                    )
+                }
+                "gyro" -> {
+                    events.add(
+                        TraceEvent.GyroEvent(
+                            timestampBootNanos = extractLong(line, "t") ?: 0L,
+                            hwTimestampNanos = extractLong(line, "hw") ?: 0L,
+                            wx = extractFloat(line, "wx") ?: 0f,
+                            wy = extractFloat(line, "wy") ?: 0f,
+                            wz = extractFloat(line, "wz") ?: 0f
+                        )
+                    )
+                }
+                "cam" -> {
+                    val hasFace = (extractLong(line, "face") ?: 0L) != 0L
+                    val obs = if (hasFace) {
+                        val li = extractLandmark(line, "li")
+                        val ri = extractLandmark(line, "ri")
+                        if (li != null && ri != null) {
+                            FaceObservation(
+                                leftIris = li,
+                                rightIris = ri,
+                                leftIrisDiamPx = extractFloat(line, "ld"),
+                                rightIrisDiamPx = extractFloat(line, "rd"),
+                                leftOuterCorner = extractLandmark(line, "lo"),
+                                leftInnerCorner = extractLandmark(line, "ln"),
+                                rightInnerCorner = extractLandmark(line, "rn"),
+                                rightOuterCorner = extractLandmark(line, "ro"),
+                                nasion = extractLandmark(line, "na"),
+                                noseBridge = extractLandmark(line, "nb"),
+                                glabella = extractLandmark(line, "gl"),
+                                faceTransformColumnMajor4x4 = extractFloatArray(line, "m", 16)
+                            )
+                        } else null
+                    } else null
+                    events.add(
+                        TraceEvent.CameraEvent(
+                            timestampBootNanos = extractLong(line, "t") ?: 0L,
+                            arrivalBootNanos = extractLong(line, "arr") ?: 0L,
+                            sensorHwTimestampNanos = extractLong(line, "hw") ?: 0L,
+                            exposureTimeNanos = extractLong(line, "exp") ?: 0L,
+                            observation = obs
+                        )
+                    )
+                }
+                "render" -> {
+                    events.add(
+                        TraceEvent.RenderEvent(
+                            timestampBootNanos = extractLong(line, "t") ?: 0L,
+                            eyeScreenMeters = Vec3(
+                                extractFloat(line, "x") ?: 0f,
+                                extractFloat(line, "y") ?: 0f,
+                                extractFloat(line, "z") ?: 0.45f
+                            ),
+                            stateName = extractString(line, "st") ?: "TRACKING"
+                        )
+                    )
+                }
+            }
+        }
+        return ParsedTrace(meta, events)
+    }
+
+    private fun findValueStart(json: String, key: String): Int {
+        val needle = "\"$key\":"
+        val idx = json.indexOf(needle)
+        return if (idx < 0) -1 else idx + needle.length
+    }
+
+    private fun extractString(json: String, key: String): String? {
+        val start = findValueStart(json, key)
+        if (start < 0 || start >= json.length || json[start] != '"') return null
+        val end = json.indexOf('"', start + 1)
+        return if (end > start) json.substring(start + 1, end) else null
+    }
+
+    private fun extractNumberToken(json: String, key: String): String? {
+        val start = findValueStart(json, key)
+        if (start < 0 || start >= json.length) return null
+        var end = start
+        while (end < json.length) {
+            val c = json[end]
+            if (c == ',' || c == '}' || c == ']') break
+            end++
+        }
+        return json.substring(start, end).trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractLong(json: String, key: String): Long? =
+        extractNumberToken(json, key)?.toLongOrNull()
+
+    private fun extractFloat(json: String, key: String): Float? =
+        extractNumberToken(json, key)?.toFloatOrNull()
+
+    private fun extractDouble(json: String, key: String): Double? =
+        extractNumberToken(json, key)?.toDoubleOrNull()
+
+    private fun extractLandmark(json: String, key: String): Landmark2D? {
+        val arr = extractFloatArray(json, key, 2) ?: return null
+        return Landmark2D(arr[0], arr[1])
+    }
+
+    private fun extractFloatArray(json: String, key: String, expectedLen: Int): FloatArray? {
+        val start = findValueStart(json, key)
+        if (start < 0 || start >= json.length || json[start] != '[') return null
+        val end = json.indexOf(']', start + 1)
+        if (end <= start) return null
+        val parts = json.substring(start + 1, end).split(',')
+        if (parts.size < expectedLen) return null
+        val out = FloatArray(expectedLen)
+        for (i in 0 until expectedLen) {
+            out[i] = parts[i].trim().toFloatOrNull() ?: return null
+        }
+        return out
+    }
+}
+
+/**
+ * Thread-safe 15-second in-memory trace recorder that flushes captured JSONL traces to disk
+ * once recording stops or expires, avoiding disk stalls on the camera/render/sensor threads.
+ */
+class TrackingTraceRecorder(
+    private val durationSeconds: Float = 15.0f
+) {
+    data class FinishSummary(
+        val file: File,
+        val gyroCount: Int,
+        val cameraCount: Int,
+        val renderCount: Int
+    )
+
+    private var active = false
+    private var startBootNanos = 0L
+    private var endBootNanos = 0L
+    private var outputFile: File? = null
+    private var onCompleteCallback: ((FinishSummary?, Throwable?) -> Unit)? = null
+
+    private var meta: TrackingTraceCodec.TraceMeta? = null
+    private val events = ArrayList<TrackingTraceCodec.TraceEvent>(4500)
+    private var gyroCount = 0
+    private var cameraCount = 0
+    private var renderCount = 0
+
+    @Synchronized
+    fun isRecording(): Boolean = active
+
+    @Synchronized
+    fun remainingSeconds(nowBootNanos: Long): Float {
+        if (!active) return 0f
+        return ((endBootNanos - nowBootNanos) * 1e-9).toFloat().coerceAtLeast(0f)
+    }
+
+    @Synchronized
+    fun start(
+        nowBootNanos: Long,
+        targetFile: File,
+        initialMeta: TrackingTraceCodec.TraceMeta? = null,
+        onComplete: ((FinishSummary?, Throwable?) -> Unit)? = null
+    ): Boolean {
+        if (active) return false
+        active = true
+        startBootNanos = nowBootNanos
+        endBootNanos = nowBootNanos + (durationSeconds * 1_000_000_000.0).toLong()
+        outputFile = targetFile
+        onCompleteCallback = onComplete
+        meta = initialMeta
+        events.clear()
+        gyroCount = 0
+        cameraCount = 0
+        renderCount = 0
+        return true
+    }
+
+    @Synchronized
+    fun updateMetaIfMissing(traceMeta: TrackingTraceCodec.TraceMeta) {
+        if (active && meta == null) {
+            meta = traceMeta
+        }
+    }
+
+    fun recordGyro(timestampBootNanos: Long, hwTimestampNanos: Long, wx: Float, wy: Float, wz: Float) {
+        var shouldFlush = false
+        synchronized(this) {
+            if (!active) return
+            if (timestampBootNanos >= endBootNanos) {
+                shouldFlush = true
+            } else {
+                events.add(TrackingTraceCodec.TraceEvent.GyroEvent(timestampBootNanos, hwTimestampNanos, wx, wy, wz))
+                gyroCount++
+            }
+        }
+        if (shouldFlush) stopAndFlushAsync()
+    }
+
+    fun recordCamera(
+        exposureMidpointBootNanos: Long,
+        arrivalBootNanos: Long,
+        sensorHwTimestampNanos: Long,
+        exposureTimeNanos: Long,
+        observation: FaceObservation?
+    ) {
+        var shouldFlush = false
+        synchronized(this) {
+            if (!active) return
+            if (arrivalBootNanos >= endBootNanos) {
+                shouldFlush = true
+            } else {
+                events.add(
+                    TrackingTraceCodec.TraceEvent.CameraEvent(
+                        timestampBootNanos = exposureMidpointBootNanos,
+                        arrivalBootNanos = arrivalBootNanos,
+                        sensorHwTimestampNanos = sensorHwTimestampNanos,
+                        exposureTimeNanos = exposureTimeNanos,
+                        observation = observation
+                    )
+                )
+                cameraCount++
+            }
+        }
+        if (shouldFlush) stopAndFlushAsync()
+    }
+
+    fun recordRender(renderBootNanos: Long, eyeScreenMeters: Vec3, stateName: String) {
+        var shouldFlush = false
+        synchronized(this) {
+            if (!active) return
+            if (renderBootNanos >= endBootNanos) {
+                shouldFlush = true
+            } else {
+                events.add(TrackingTraceCodec.TraceEvent.RenderEvent(renderBootNanos, eyeScreenMeters, stateName))
+                renderCount++
+            }
+        }
+        if (shouldFlush) stopAndFlushAsync()
+    }
+
+    fun stopAndFlushAsync() {
+        val capturedMeta: TrackingTraceCodec.TraceMeta?
+        val capturedEvents: List<TrackingTraceCodec.TraceEvent>
+        val file: File
+        val cb: ((FinishSummary?, Throwable?) -> Unit)?
+        val gCount: Int
+        val cCount: Int
+        val rCount: Int
+
+        synchronized(this) {
+            if (!active) return
+            active = false
+            capturedMeta = meta
+            capturedEvents = ArrayList(events)
+            events.clear()
+            file = outputFile ?: return
+            cb = onCompleteCallback
+            onCompleteCallback = null
+            gCount = gyroCount
+            cCount = cameraCount
+            rCount = renderCount
+        }
+
+        val ioThread = Thread({
+            try {
+                file.parentFile?.mkdirs()
+                BufferedWriter(FileWriter(file, false)).use { writer ->
+                    capturedMeta?.let {
+                        writer.write(TrackingTraceCodec.encodeMeta(it))
+                        writer.newLine()
+                    }
+                    for (ev in capturedEvents) {
+                        val line = when (ev) {
+                            is TrackingTraceCodec.TraceEvent.GyroEvent -> TrackingTraceCodec.encodeGyro(ev)
+                            is TrackingTraceCodec.TraceEvent.CameraEvent -> TrackingTraceCodec.encodeCamera(ev)
+                            is TrackingTraceCodec.TraceEvent.RenderEvent -> TrackingTraceCodec.encodeRender(ev)
+                        }
+                        writer.write(line)
+                        writer.newLine()
+                    }
+                }
+                cb?.invoke(FinishSummary(file, gCount, cCount, rCount), null)
+            } catch (t: Throwable) {
+                cb?.invoke(null, t)
+            }
+        }, "PrizeClaw-TraceFlush")
+        ioThread.isDaemon = true
+        ioThread.start()
+    }
+}
+
+/**
+ * Deterministic offline replay engine that feeds parsed JSONL trace streams (raw gyro +
+ * delayed camera landmark observations with exposure midpoints) through the exact
+ * production `UserFaceCalibrator -> EyePositionSolver.solveWithCranialPnP -> RawGyroRingBuffer
+ * -> HeadPoseFusion` pipeline for falsifiable JVM regression verification.
+ */
+object TrackingTraceReplayer {
+
+    data class ReplayedFrame(
+        val timestampBootNanos: Long,
+        val fused: HeadPoseFusion.FusedEyeState
+    )
+
+    data class ReplayOutput(
+        val frames: List<ReplayedFrame>,
+        val solverModes: List<EyeTrackingMode>,
+        val calibratorSampleCount: Int
+    )
+
+    /**
+     * Replays a [TrackingTraceCodec.ParsedTrace] in chronological delivery order:
+     *  - Gyro events are pushed at their `timestampBootNanos`.
+     *  - Camera events are DELIVERED to `HeadPoseFusion` at `arrivalBootNanos` (simulating real
+     *    35-55ms pipeline latency!) while tagged with their true exposure midpoint `timestampBootNanos`.
+     *  - Render frames sample `HeadPoseFusion.sampleForRender(tRender)` at each `RenderEvent`
+     *    timestamp (or synthetic 60fps timestamps if the trace has no explicit render events).
+     */
+    fun replay(
+        trace: TrackingTraceCodec.ParsedTrace,
+        renderTimestampsNanos: List<Long>? = null
+    ): ReplayOutput {
+        val meta = requireNotNull(trace.meta) { "Trace must include a meta header" }
+        val rawGyro = RawGyroRingBuffer(capacity = 1024)
+        val calibrator = UserFaceCalibrator()
+        val fusion = HeadPoseFusion(rawGyroBuffer = rawGyro)
+
+        val scheduled = ArrayList<Pair<Long, Any>>(trace.events.size + (renderTimestampsNanos?.size ?: 0))
+        for (ev in trace.events) {
+            when (ev) {
+                is TrackingTraceCodec.TraceEvent.GyroEvent -> scheduled.add(ev.timestampBootNanos to ev)
+                is TrackingTraceCodec.TraceEvent.CameraEvent -> {
+                    val deliverAt = maxOf(ev.arrivalBootNanos, ev.timestampBootNanos)
+                    scheduled.add(deliverAt to ev)
+                }
+                is TrackingTraceCodec.TraceEvent.RenderEvent -> {
+                    if (renderTimestampsNanos == null) {
+                        scheduled.add(ev.timestampBootNanos to ev)
+                    }
+                }
+            }
+        }
+        if (renderTimestampsNanos != null) {
+            for (t in renderTimestampsNanos) {
+                scheduled.add(t to t)
+            }
+        }
+        // Sort by delivery time; at equal timestamps process gyro -> camera -> render.
+        scheduled.sortWith(
+            compareBy<Pair<Long, Any>>({ it.first }, {
+                when (it.second) {
+                    is TrackingTraceCodec.TraceEvent.GyroEvent -> 0
+                    is TrackingTraceCodec.TraceEvent.CameraEvent -> 1
+                    else -> 2
+                }
+            })
+        )
+
+        val outFrames = ArrayList<ReplayedFrame>(1024)
+        val modes = ArrayList<EyeTrackingMode>(512)
+
+        for ((_, item) in scheduled) {
+            when (item) {
+                is TrackingTraceCodec.TraceEvent.GyroEvent -> {
+                    rawGyro.push(item.timestampBootNanos, item.wx, item.wy, item.wz)
+                }
+                is TrackingTraceCodec.TraceEvent.CameraEvent -> {
+                    val obs = item.observation
+                    if (obs == null) {
+                        fusion.onFaceLost(item.timestampBootNanos)
+                    } else {
+                        val solved = EyePositionSolver.solveWithCranialPnP(
+                            intrinsics = meta.intrinsics,
+                            obs = obs,
+                            calibrator = calibrator,
+                            cameraOffsetFromScreenMeters = meta.cameraOffsetMeters,
+                            imageHorizontallyMirrored = meta.imageHorizontallyMirrored,
+                            priorDepthMeters = fusion.lastDepthMetersOrNull()
+                        )
+                        if (solved != null) {
+                            modes.add(solved.trackingMode)
+                            fusion.onCameraEyeSample(
+                                rawEyeScreenMeters = solved.eyeScreenMeters,
+                                confidence = solved.confidence,
+                                frameTimestampNanos = item.timestampBootNanos,
+                                deviceQuatAtFrame = null,
+                                trackingMode = solved.trackingMode,
+                                yawDeg = solved.yawDeg,
+                                rayNoiseScale = solved.rayNoiseScale,
+                                depthNoiseScale = solved.depthNoiseScale
+                            )
+                        } else {
+                            fusion.onFaceLost(item.timestampBootNanos)
+                        }
+                    }
+                }
+                is TrackingTraceCodec.TraceEvent.RenderEvent -> {
+                    outFrames.add(
+                        ReplayedFrame(
+                            timestampBootNanos = item.timestampBootNanos,
+                            fused = fusion.sampleForRender(item.timestampBootNanos, null)
+                        )
+                    )
+                }
+                is Long -> {
+                    outFrames.add(
+                        ReplayedFrame(
+                            timestampBootNanos = item,
+                            fused = fusion.sampleForRender(item, null)
+                        )
+                    )
+                }
+            }
+        }
+
+        return ReplayOutput(
+            frames = outFrames,
+            solverModes = modes,
+            calibratorSampleCount = calibrator.frontalSampleCount
+        )
+    }
+
+    /**
+     * Computes single-frequency DFT amplitude (in millimeters) of a 1D residual signal sampled
+     * uniformly at [sampleRateHz] at target frequency [targetFreqHz] (e.g. 30Hz camera beat).
+     */
+    fun dftAmplitudeMm(residualsMeters: List<Float>, sampleRateHz: Double, targetFreqHz: Double): Double {
+        if (residualsMeters.size < 8) return 0.0
+        val n = residualsMeters.size
+        var re = 0.0
+        var im = 0.0
+        val omega = 2.0 * PI * targetFreqHz / sampleRateHz
+        for (k in 0 until n) {
+            val v = residualsMeters[k].toDouble()
+            re += v * cos(omega * k)
+            im -= v * sin(omega * k)
+        }
+        return (2.0 * sqrt(re * re + im * im) / n) * 1000.0
+    }
+}

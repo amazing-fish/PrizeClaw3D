@@ -1,0 +1,37 @@
+material {
+    name : PlushVelvet,
+    shadingModel : lit,
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float3, name : sheenColor },
+        { type : float,  name : sheenRoughness },
+        { type : float,  name : roughness },
+        { type : float,  name : aoStrength }
+    ],
+    requires : [
+        position,
+        uv0
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+
+        vec3 wp = getWorldPosition();
+        // Subtle high-frequency micro-fleece fuzz modulation (procedural tactile weave)
+        float fuzz = sin(wp.x * 260.0) * sin(wp.y * 260.0) * sin(wp.z * 260.0);
+        float microShade = 1.0 + fuzz * 0.035;
+
+        // Soft vertical & crevice ambient occlusion cue
+        vec2 uv = getUV0();
+        float gradAo = mix(1.0 - materialParams.aoStrength, 1.0, clamp(uv.y * 1.15, 0.0, 1.0));
+
+        material.baseColor.rgb = materialParams.baseColor * microShade;
+        material.roughness = clamp(materialParams.roughness + fuzz * 0.03, 0.78, 0.98);
+        material.metallic = 0.0;
+        material.sheenColor = materialParams.sheenColor;
+        material.sheenRoughness = materialParams.sheenRoughness;
+        material.ambientOcclusion = gradAo;
+    }
+}

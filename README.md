@@ -1,1 +1,43 @@
 # PrizeClaw3D
+
+Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Slice）：基于 **Kotlin + Google Filament 1.68.5 + Jolt Physics v5.2.0 (C++17 NDK)**，以真实几何与物理原始数据实现裸眼 3D 离轴投影、可博弈三爪机械物理与治愈系微缩质感。
+
+## 当前交付进度
+- [x] **阶段 1 — 最小光学灰盒 Demo（已完成并打包）**
+  - Robert Kooima 广义离轴透视投影（`KooimaProjection.kt`），手机物理屏面锁定为零视差面（`z = 0`）
+  - Android Camera2/CameraX 内参裁剪/缩放/旋转标定 + DPI 米制换算 + 前摄外参偏移（`DeviceCalibration.kt`）
+  - MediaPipe Face Landmarker（Iris `#468/#473` + 35° 偏航透视缩短补偿，GPU Delegate 加速 + CPU 回退）3D 眼位解算（`EyePositionSolver.kt`、`FrontCameraTracker.kt`）
+  - 准惯性系 1€ Filter + `TYPE_GAME_ROTATION_VECTOR` 高频陀螺仪帧间预测 + 遮挡平滑退化（`OneEuroFilter.kt`、`GyroRingBuffer.kt`、`HeadPoseFusion.kt`）
+- [x] **阶段 2 — Jolt Physics 三爪机械物理与 4 款结构差异娃娃（已完成并通过 100 次无头压测）**
+  - 120Hz 固定物理步长 + 60fps 渲染插值 + `LinearCast` 连续碰撞检测（`ClawWorld.cpp`）
+  - 真实天车惯性 + 可松弛钢丝绳（`DistanceConstraint` + 真实绳松弛触底停降）+ 3 爪力矩上限铰链（`HingeConstraint`, `0.082 N·m`）+ `ContactListener` 静/动粘滑摩擦切换
+  - 4 款多凸包/胶囊复合碰撞体与偏心重心娃娃（`plush_mochi`、`plush_bunny`、`plush_bear`、`plush_whale`），**100 次连续抓取压测：0 穿模、0 飞出、0 NaN、平均单步 `96.1 μs`**，抓取率由几何与摩擦自然涌现（`whale 32% / mochi 36% / bunny 48% / bear 84%`）
+- [x] **阶段 3 — 治愈系微缩质感、亚克力玻璃、毛绒绒光、Spring Bone 与触觉反馈（已完成并打包）**
+  - Linear 色彩空间 + `ToneMapper.ACES()` + 暖棚烘焙 IBL（`warm_studio_ibl.ktx`）+ 柔和实时阴影
+  - 毛绒微纤维绒光材质（`plush_velvet.mat` Fresnel Sheen）、克制菲涅尔反光亚克力玻璃（`acrylic_glass.mat`）、暖奶油微缩机台与真实开放出货口/下层接物槽（`ClawMachineScene.kt`）
+  - 局部 Spring Bone 弹性解算（垂耳兔长耳、鲸鱼尾鳍、团子猫耳与憨熊双耳，`SpringBoneSolver.kt`）+ `VibrationEffect` 细腻触觉反馈（`ClawHaptics.kt`）
+- [x] **v0.4.0（P0 视觉惯性追踪深度升级）**
+  - Camera2 硬件曝光中点校准（`CaptureResult.SENSOR_TIMESTAMP` + `SENSOR_EXPOSURE_TIME / 2` + `ClockDomainCalibrator` 统一对齐至 `CLOCK_BOOTTIME`）+ 原始 200Hz+ `TYPE_GYROSCOPE` OOSM 固定延迟回溯重积分（`RawGyroRingBuffer`），消除移动时 30Hz 相位锯齿抖动
+  - 射线角 $(r_x, r_y)$ 与逆深度 $\rho = 1/Z$ 解耦的各向异性二阶恒速 Kalman 滤波（`HeadPoseFusion.kt`），切断单目深度噪声向横向视差的耦合
+  - 正视在线个体解剖标定 + 单眼遮挡连续降权 + 多点刚体颅骨 PnP（`CranialPoseModel.kt`、`EyePositionSolver.kt`）+ 1.5s **Edge-Hold** 边缘保持与陀螺仪相对姿态延续，根治侧脸弹回屏幕中央
+  - Debug HUD 内置 **Rec Trace 15s** 零卡顿内存录制 JSONL 轨迹（保存至 `Android/data/com.amazingfish.prizeclaw3d/files/traces/`）与离线 JVM 回放回归验证套件（`TrackingTraceRecorder.kt`、`TrackingTraceReplayTest.kt`）
+
+## 构建与验证
+
+```bash
+# 1. 拉取 JoltPhysics v5.2.0
+./scripts/fetch_jolt.sh
+
+# 2. 编译 Filament 材质与暖棚 IBL（已预编译于 app/src/main/assets/）
+./scripts/build_assets.sh
+
+# 3. 运行 Linux 无头 100 次 Jolt 连续抓取压力测试
+cmake -S app/src/main/cpp -B build-headless -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_HEADLESS_TEST=ON
+cmake --build build-headless --target prizeclaw_stress_test -j$(nproc)
+./build-headless/prizeclaw_stress_test
+
+# 4. 运行全部 JVM 数学/光学/滤波/弹性单元测试并打包 Android APK
+gradle testDebugUnitTest assembleDebug
+```
+
+真机光学与物理验收手册见 [docs/OPTICAL_ACCEPTANCE_GUIDE.md](docs/OPTICAL_ACCEPTANCE_GUIDE.md) 与 [docs/TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md)。

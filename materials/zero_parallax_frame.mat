@@ -1,0 +1,25 @@
+material {
+    name : ZeroParallaxFrame,
+    shadingModel : unlit,
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float3, name : tickColor },
+        { type : float,  name : tickSpacing }
+    ],
+    requires : [
+        position
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+
+        vec3 wp = getWorldPosition();
+        float tx = abs(fract(wp.x / materialParams.tickSpacing - 0.5) - 0.5) / max(fwidth(wp.x / materialParams.tickSpacing), 1e-4);
+        float ty = abs(fract(wp.y / materialParams.tickSpacing - 0.5) - 0.5) / max(fwidth(wp.y / materialParams.tickSpacing), 1e-4);
+        float tick = 1.0 - min(min(tx, ty) / 1.5, 1.0);
+
+        material.baseColor.rgb = mix(materialParams.baseColor, materialParams.tickColor, tick * 0.85);
+    }
+}

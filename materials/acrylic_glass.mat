@@ -1,0 +1,44 @@
+material {
+    name : AcrylicGlass,
+    shadingModel : lit,
+    blending : transparent,
+    doubleSided : true,
+    depthWrite : false,
+    parameters : [
+        { type : float3, name : tintColor },
+        { type : float,  name : baseOpacity },
+        { type : float,  name : edgeOpacity }
+    ],
+    requires : [
+        position,
+        uv0
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+
+        vec3 n = normalize(getWorldGeometricNormalVector());
+        vec3 v = normalize(getWorldCameraPosition() - getWorldPosition());
+        float ndotv = abs(dot(n, v));
+        float fresnel = pow(1.0 - clamp(ndotv, 0.0, 1.0), 3.0);
+
+        // Delicate frosted chamfer rim along panel UV borders
+        vec2 uv = getUV0();
+        float edgeDist = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+        float rimMask = 1.0 - smoothstep(0.0, 0.045, edgeDist);
+
+        float alpha = clamp(
+            materialParams.baseOpacity + fresnel * materialParams.edgeOpacity + rimMask * 0.24,
+            0.03,
+            0.55
+        );
+
+        vec3 col = mix(materialParams.tintColor, vec3(0.98, 0.97, 0.95), rimMask * 0.65);
+        material.baseColor = vec4(col * alpha, alpha);
+        material.roughness = mix(0.08, 0.30, rimMask);
+        material.metallic = 0.0;
+        material.reflectance = 0.65;
+    }
+}
