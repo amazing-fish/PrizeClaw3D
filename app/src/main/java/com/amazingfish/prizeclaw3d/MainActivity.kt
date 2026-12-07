@@ -23,8 +23,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.amazingfish.prizeclaw3d.math.Vec3
 import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.render.FilamentRenderer
+import com.amazingfish.prizeclaw3d.tracking.EyeTrackingMode
 import com.amazingfish.prizeclaw3d.tracking.HeadTrackerController
 import com.amazingfish.prizeclaw3d.ui.JoystickView
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /**
@@ -44,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnDropClaw: Button
     private lateinit var btnResetJitter: Button
     private lateinit var btnResetPlush: Button
+    private lateinit var btnRecordTrace: Button
     private lateinit var btnToggleSim: Button
     private lateinit var btnToggleHud: Button
 
@@ -56,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private var simEyeMeters = Vec3(0f, 0.02f, 0.45f)
     private var cameraPermissionGranted = false
     private var initialized = false
+    private var lastTraceStatus: String = ""
 
     private val plushDisplayNames = arrayOf("Mochi Cat", "Lop Bunny", "Chubby Bear", "Pancake Whale")
 
@@ -98,6 +104,7 @@ class MainActivity : AppCompatActivity() {
             btnDropClaw = findViewById(R.id.btnDropClaw)
             btnResetJitter = findViewById(R.id.btnResetJitter)
             btnResetPlush = findViewById(R.id.btnResetPlush)
+            btnRecordTrace = findViewById(R.id.btnRecordTrace)
             btnToggleSim = findViewById(R.id.btnToggleSim)
             btnToggleHud = findViewById(R.id.btnToggleHud)
 
@@ -129,6 +136,10 @@ class MainActivity : AppCompatActivity() {
 
             btnResetPlush.setOnClickListener {
                 filamentRenderer.resetPlushies()
+            }
+
+            btnRecordTrace.setOnClickListener {
+                toggleTraceRecording()
             }
 
             btnToggleSim.setOnClickListener {
@@ -172,6 +183,45 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (t: Throwable) {
             showStartupErrorScreen(t)
+        }
+    }
+
+    private fun toggleTraceRecording() {
+        if (trackerController.traceRecorder.isRecording()) {
+            trackerController.stopTraceRecording()
+            return
+        }
+        val baseDir = getExternalFilesDir(null) ?: filesDir
+        val traceDir = File(baseDir, "traces")
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val outFile = File(traceDir, "trace_$stamp.jsonl")
+        val started = trackerController.startTraceRecording(outFile) { summary, err ->
+            mainHandler.post {
+                btnRecordTrace.setText(R.string.btn_record_trace)
+                if (summary != null) {
+                    lastTraceStatus = "Saved ${summary.file.name} (G:${summary.gyroCount} C:${summary.cameraCount})"
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "Trace saved: ${summary.file.name}\n(gyro=${summary.gyroCount}, cam=${summary.cameraCount})",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    lastTraceStatus = "Trace error: ${err?.message}"
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "Trace save failed: ${err?.message}",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+        if (started) {
+            lastTraceStatus = "Recording 15s JSONL..."
+            android.widget.Toast.makeText(
+                this,
+                "Recording 15s raw VIO trace...",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -247,23 +297,49 @@ class MainActivity : AppCompatActivity() {
             gs.phase.label
         }
 
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        if (trackerController.traceRecorder.isRecording()) {
+            val remSec = trackerController.traceRecorder.remainingSeconds(nowNanos)
+            btnRecordTrace.text = String.format(Locale.US, "Stop %.0fs", remSec)
+        } else if (btnRecordTrace.text != getString(R.string.btn_record_trace)) {
+            btnRecordTrace.setText(R.string.btn_record_trace)
+        }
+
         if (!hudVisible) return
-        val snap = trackerController.telemetry.snapshot(SystemClock.elapsedRealtimeNanos())
+        val snap = trackerController.telemetry.snapshot(nowNanos)
         val spec = filamentRenderer.screenSpec
-        val jitterOk = if (snap.jitter10sRmsMm < 1.5f) "PASS" else "HIGH"
+        val jitterOk = if (snap.jitter10sRmsMm < 1.2f) "PASS" else "HIGH"
         val p99Ok = if (snap.renderP99Ms <= 16.6f || snap.renderP99Ms == 0f) "PASS" else "OVER"
+        val modeTag = when (snap.trackingMode) {
+            EyeTrackingMode.BINOCULAR -> "BINOC"
+            EyeTrackingMode.SINGLE_EYE_LEFT -> "1EYE-L"
+            EyeTrackingMode.SINGLE_EYE_RIGHT -> "1EYE-R"
+            EyeTrackingMode.CRANIAL_PNP -> "PNP"
+        }
+        val gyroTag = if (snap.oosmGyroActive) {
+            String.format(Locale.US, "OOSM %.0fHz", snap.gyroRateHz)
+        } else if (snap.gyroPredicted) {
+            "QUAT"
+        } else {
+            "OFF"
+        }
+        val traceSuffix = if (lastTraceStatus.isNotEmpty()) "\nTrace  : $lastTraceStatus" else ""
 
         hudText.text = String.format(
             Locale.US,
-            "Track  : %s | Gyro:%s | MP:%s\n" +
+            "Track  : %s (%s) | Yaw:%+4.1f°\n" +
+                "Gyro   : %s | MP:%s | FCal:%s\n" +
                 "Eye(mm): X=%+5.1f Y=%+5.1f Z=%5.1f\n" +
                 "Jitter : %.2f mm (%.1fs) [%s]\n" +
                 "Render : %.1f fps | P99=%.2fms [%s]\n" +
-                "CamFPS : %.1f fps | Age=%.1fms\n" +
-                "Calib  : %.1fx%.1fmm (%s) Yaw:%s",
+                "CamFPS : %.1f fps | ExpLag=%.1fms\n" +
+                "Calib  : %.1fx%.1fmm (%s)%s",
             snap.trackingState.name,
-            if (snap.gyroPredicted) "ON" else "OFF",
+            modeTag,
+            snap.yawDeg,
+            gyroTag,
             snap.activeDelegate,
+            if (snap.faceCalibrated) "OK" else "...",
             snap.eyeScreenMm.x,
             snap.eyeScreenMm.y,
             snap.eyeScreenMm.z,
@@ -278,7 +354,7 @@ class MainActivity : AppCompatActivity() {
             spec.widthMeters * 1000.0,
             spec.heightMeters * 1000.0,
             if (snap.calibratedFromLensIntrinsic) "LENS" else "PHYS",
-            if (snap.usedForeshortening) "ON" else "OFF"
+            traceSuffix
         )
     }
 

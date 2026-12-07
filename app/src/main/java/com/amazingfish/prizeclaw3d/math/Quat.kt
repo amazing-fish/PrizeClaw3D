@@ -60,6 +60,26 @@ data class Quat(val x: Float, val y: Float, val z: Float, val w: Float) {
             return Quat(u.x * s, u.y * s, u.z * s, cos(half)).normalized()
         }
 
+        /**
+         * Exact SO(3) exponential map from a rotation vector (axis * angleRad).
+         * Uses a Taylor expansion for tiny angles (< 1e-4 rad) so 200Hz+ gyroscope
+         * midpoint integration remains numerically exact without 0/0 instability.
+         */
+        fun fromRotationVector(rotVec: Vec3): Quat {
+            val thetaSq = rotVec.lengthSquared()
+            return if (thetaSq < 1e-8f) {
+                // sin(theta/2)/theta ≈ 0.5 - theta^2 / 48, cos(theta/2) ≈ 1 - theta^2 / 8
+                val scale = 0.5f - thetaSq * (1f / 48f)
+                val w = 1f - thetaSq * 0.125f
+                Quat(rotVec.x * scale, rotVec.y * scale, rotVec.z * scale, w).normalized()
+            } else {
+                val theta = sqrt(thetaSq)
+                val half = theta * 0.5f
+                val scale = sin(half) / theta
+                Quat(rotVec.x * scale, rotVec.y * scale, rotVec.z * scale, cos(half)).normalized()
+            }
+        }
+
         fun slerp(a: Quat, b: Quat, t: Float): Quat {
             val u = t.coerceIn(0f, 1f)
             var bx = b.x

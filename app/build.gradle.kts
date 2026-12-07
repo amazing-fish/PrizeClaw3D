@@ -12,8 +12,8 @@ android {
         applicationId = "com.amazingfish.prizeclaw3d"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.0-diorama-3d"
+        versionCode = 5
+        versionName = "0.4.0-vio-tracking"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

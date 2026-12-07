@@ -16,6 +16,11 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
   - Linear 色彩空间 + `ToneMapper.ACES()` + 暖棚烘焙 IBL（`warm_studio_ibl.ktx`）+ 柔和实时阴影
   - 毛绒微纤维绒光材质（`plush_velvet.mat` Fresnel Sheen）、克制菲涅尔反光亚克力玻璃（`acrylic_glass.mat`）、暖奶油微缩机台与真实开放出货口/下层接物槽（`ClawMachineScene.kt`）
   - 局部 Spring Bone 弹性解算（垂耳兔长耳、鲸鱼尾鳍、团子猫耳与憨熊双耳，`SpringBoneSolver.kt`）+ `VibrationEffect` 细腻触觉反馈（`ClawHaptics.kt`）
+- [x] **v0.4.0（P0 视觉惯性追踪深度升级）**
+  - Camera2 硬件曝光中点校准（`CaptureResult.SENSOR_TIMESTAMP` + `SENSOR_EXPOSURE_TIME / 2` + `ClockDomainCalibrator` 统一对齐至 `CLOCK_BOOTTIME`）+ 原始 200Hz+ `TYPE_GYROSCOPE` OOSM 固定延迟回溯重积分（`RawGyroRingBuffer`），消除移动时 30Hz 相位锯齿抖动
+  - 射线角 $(r_x, r_y)$ 与逆深度 $\rho = 1/Z$ 解耦的各向异性二阶恒速 Kalman 滤波（`HeadPoseFusion.kt`），切断单目深度噪声向横向视差的耦合
+  - 正视在线个体解剖标定 + 单眼遮挡连续降权 + 多点刚体颅骨 PnP（`CranialPoseModel.kt`、`EyePositionSolver.kt`）+ 1.5s **Edge-Hold** 边缘保持与陀螺仪相对姿态延续，根治侧脸弹回屏幕中央
+  - Debug HUD 内置 **Rec Trace 15s** 零卡顿内存录制 JSONL 轨迹（保存至 `Android/data/com.amazingfish.prizeclaw3d/files/traces/`）与离线 JVM 回放回归验证套件（`TrackingTraceRecorder.kt`、`TrackingTraceReplayTest.kt`）
 
 ## 构建与验证
 

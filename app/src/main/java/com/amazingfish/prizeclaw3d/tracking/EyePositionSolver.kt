@@ -1,15 +1,21 @@
 package com.amazingfish.prizeclaw3d.tracking
 
 import com.amazingfish.prizeclaw3d.math.Vec3
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.sqrt
 
 /**
  * Monocular 3D eye-position solver from MediaPipe Face Landmarker Iris centers
- * (#468, #473), calibrated front-camera intrinsics, and anthropometric IPD (63mm).
+ * (#468, #473), rigid cranial anchors (#33, #133, #362, #263, #168, #6, #151),
+ * calibrated front-camera intrinsics, and online user anatomical calibration.
  *
- * Includes yaw/pitch foreshortening compensation via MediaPipe's facial transformation
- * rotation matrix so viewing at ±35° does not cause artificial Z-depth inflation.
+ * Supports:
+ *  1. Exact binocular triangulation with projective yaw foreshortening compensation head-on.
+ *  2. Continuous per-eye occlusion weighting (`wL`, `wR` in [0, 1]) driven by head yaw,
+ *     eye-socket aperture compression, and nose-bridge crossing detection.
+ *  3. Unified weighted linear 3x3 rigid cranial PnP + calibrated single-eye visible iris
+ *     depth fusion for smooth, zero-jump side-profile tracking up to ±45° without depth blowup.
  */
 object EyePositionSolver {
 
@@ -30,22 +36,23 @@ object EyePositionSolver {
         /** Confidence in [0, 1] reflecting geometric conditioning. */
         val confidence: Float,
         /** True when MediaPipe face rotation matrix was used to undo yaw foreshortening. */
-        val usedForeshorteningCompensation: Boolean
+        val usedForeshorteningCompensation: Boolean,
+        /** Active geometric regime (Binocular vs Single-Eye Left/Right vs Cranial PnP). */
+        val trackingMode: EyeTrackingMode = EyeTrackingMode.BINOCULAR,
+        /** Estimated head yaw angle in degrees (positive = right eye turning away). */
+        val yawDeg: Float = 0f,
+        /** Continuous visibility weight of left eye (#468) in [0, 1]. */
+        val leftEyeWeight: Float = 1f,
+        /** Continuous visibility weight of right eye (#473) in [0, 1]. */
+        val rightEyeWeight: Float = 1f,
+        /** Relative depth measurement noise multiplier (>= 1.0) for the anisotropic EKF. */
+        val depthNoiseScale: Float = 1f,
+        /** Relative ray measurement noise multiplier (>= 1.0) for the anisotropic EKF. */
+        val rayNoiseScale: Float = 1f
     )
 
     /**
-     * Solves physical 3D eye position relative to the screen center.
-     *
-     * @param intrinsics Calibrated pinhole intrinsics in the upright analysis image frame.
-     * @param leftIrisNormU Normalized X in [0, 1] of iris #468 in the analysis image.
-     * @param leftIrisNormV Normalized Y in [0, 1] of iris #468 in the analysis image.
-     * @param rightIrisNormU Normalized X in [0, 1] of iris #473 in the analysis image.
-     * @param rightIrisNormV Normalized Y in [0, 1] of iris #473 in the analysis image.
-     * @param faceTransformColumnMajor4x4 Optional 4x4 column-major MediaPipe facial transformation matrix.
-     * @param avgIrisDiameterPx Optional average iris diameter in pixels (from landmarks 469-472 / 474-477).
-     * @param cameraOffsetFromScreenMeters Physical front-camera offset relative to screen center (meters).
-     * @param imageHorizontallyMirrored True if the analysis image was mirrored like a selfie preview.
-     * @param ipdMeters Anthropometric IPD in meters (default 0.063m).
+     * Backward-compatible binocular 2-iris solver (preserved for existing callers & unit tests).
      */
     fun solve(
         intrinsics: CameraIntrinsics,
@@ -81,7 +88,7 @@ object EyePositionSolver {
         }
 
         // Compute depth Z_c with exact projective head-yaw foreshortening compensation,
-        // safely bounded to [0.68, 1.15] so noisy mobile face-matrix frames cannot spike depth.
+        // safely bounded to [0.55, 1.15] so noisy mobile face-matrix frames cannot spike depth.
         var usedForeshortening = false
         var zCam: Float
 
@@ -112,9 +119,8 @@ object EyePositionSolver {
         if (avgIrisDiameterPx != null && avgIrisDiameterPx > 2.5f) {
             val fAvg = 0.5f * (intrinsics.fx + intrinsics.fy)
             val zIris = (DEFAULT_IRIS_DIAMETER_METERS * fAvg) / avgIrisDiameterPx
-            val relDiff = kotlin.math.abs(zCam - zIris) / zCam.coerceAtLeast(0.1f)
+            val relDiff = abs(zCam - zIris) / zCam.coerceAtLeast(0.1f)
             if (relDiff > 0.35f) {
-                // Blend cautiously if IPD and iris estimates disagree significantly.
                 zCam = 0.75f * zCam + 0.25f * zIris
                 confidence *= 0.75f
             }
@@ -125,10 +131,6 @@ object EyePositionSolver {
         }
         val clampedZ = zCam.coerceIn(0.18f, 1.20f)
 
-        // Convert normalized image midpoint into physical camera-frame right-handed coordinates:
-        // +X: viewer's right, +Y: viewer's up, +Z: out of screen toward viewer.
-        // Non-mirrored front camera: moving viewer RIGHT (+X) shifts image left (u < cx) -> negate X.
-        // Moving viewer UP (+Y) shifts image up (v < cy) -> negate Y.
         val xSign = if (imageHorizontallyMirrored) 1f else -1f
         val xCam = xSign * rxMid * clampedZ
         val yCam = -ryMid * clampedZ
@@ -142,9 +144,333 @@ object EyePositionSolver {
         )
     }
 
+    /**
+     * Unified single-eye occlusion-aware + multi-point rigid cranial PnP 3D eye solver.
+     *
+     * Smoothly fades the far eye's weight from `1.0 -> 0.0` as yaw exceeds 18°-30° or the
+     * far eye's palpebral aperture compresses / approaches the nose bridge, seamlessly
+     * handing off to the visible near iris + rigid cranial anchors (`#33/#133/#263/#362/#168/#6/#151`)
+     * + online-calibrated iris diameter so side-profile tracking up to ±45° stays continuous
+     * with zero depth blowup and zero snap-back.
+     */
+    fun solveWithCranialPnP(
+        intrinsics: CameraIntrinsics,
+        obs: FaceObservation,
+        calibrator: UserFaceCalibrator,
+        cameraOffsetFromScreenMeters: Vec3 = Vec3.ZERO,
+        imageHorizontallyMirrored: Boolean = false,
+        priorDepthMeters: Float? = null
+    ): EyeSolveResult? {
+        val xSign = if (imageHorizontallyMirrored) 1f else -1f
+
+        fun toScreenRay(lm: Landmark2D): Pair<Float, Float> {
+            val ax = xSign * ((lm.u * intrinsics.imageWidthPx - intrinsics.cx) / intrinsics.fx)
+            val ay = -((lm.v * intrinsics.imageHeightPx - intrinsics.cy) / intrinsics.fy)
+            return ax to ay
+        }
+
+        val (rayLx, rayLy) = toScreenRay(obs.leftIris)
+        val (rayRx, rayRy) = toScreenRay(obs.rightIris)
+        val obsDeltaRayX = rayRx - rayLx
+
+        // 1. Extract orthonormal face basis in screen-camera coordinates (using frontal-locked
+        //    axis sign so an occluded far iris at 40° profile can never invert yaw).
+        val basis = FaceBasisInScreen.extract(
+            faceTransformColumnMajor4x4 = obs.faceTransformColumnMajor4x4,
+            obsDeltaRayX = obsDeltaRayX,
+            imageHorizontallyMirrored = imageHorizontallyMirrored,
+            calibrator = calibrator
+        )
+
+        val yawDeg = basis.yawDeg
+        val absYawDeg = abs(yawDeg)
+
+        // 2. Compute continuous per-eye visibility weights (wL for #468, wR for #473).
+        var wL = 1.0f
+        var wR = 1.0f
+
+        // 2a. Yaw-driven smooth attenuation on the far eye (20 deg -> 1.0, 32 deg -> 0.0).
+        //     Note: aperture compression (2b), nose-bridge crossing (2c), and the 1-pass rigid
+        //     cranial IRLS residual guard (2d) still zero an occluded far eye immediately > 14 deg.
+        val farEyeYawWeight = smoothFalloff(absYawDeg, startFade = 20f, zeroAt = 32f)
+        if (yawDeg > 0f) {
+            // Positive yaw -> right iris (#473) has larger Z_screen (farther from camera).
+            wR = minOf(wR, farEyeYawWeight)
+        } else if (yawDeg < 0f) {
+            // Negative yaw -> left iris (#468) has larger Z_screen (farther from camera).
+            wL = minOf(wL, farEyeYawWeight)
+        }
+
+        // 2b. Eye-socket horizontal width compression check (catches partial occlusion even
+        // if MediaPipe's facial transformation matrix lags or under-estimates head yaw).
+        val spanL = if (obs.leftOuterCorner != null && obs.leftInnerCorner != null) {
+            val (a1, b1) = toScreenRay(obs.leftOuterCorner)
+            val (a2, b2) = toScreenRay(obs.leftInnerCorner)
+            hypot((a2 - a1).toDouble(), (b2 - b1).toDouble()).toFloat()
+        } else {
+            null
+        }
+        val spanR = if (obs.rightOuterCorner != null && obs.rightInnerCorner != null) {
+            val (a1, b1) = toScreenRay(obs.rightOuterCorner)
+            val (a2, b2) = toScreenRay(obs.rightInnerCorner)
+            hypot((a2 - a1).toDouble(), (b2 - b1).toDouble()).toFloat()
+        } else {
+            null
+        }
+        if (spanL != null && spanR != null && maxOf(spanL, spanR) > 1e-4f) {
+            val normL = spanL / calibrator.leftEyeSpanMeters.coerceAtLeast(0.015f)
+            val normR = spanR / calibrator.rightEyeSpanMeters.coerceAtLeast(0.015f)
+            val maxNorm = maxOf(normL, normR)
+            val ratioL = normL / maxNorm
+            val ratioR = normR / maxNorm
+            if (ratioL < 0.72f) {
+                wL = minOf(wL, smoothRamp(ratioL, zeroAt = 0.42f, oneAt = 0.72f))
+            }
+            if (ratioR < 0.72f) {
+                wR = minOf(wR, smoothRamp(ratioR, zeroAt = 0.42f, oneAt = 0.72f))
+            }
+        }
+
+        // 2c. Nose-bridge proximity / crossing check: when a far iris drifts onto or across
+        // the nasion/nose-bridge line, drop its weight immediately to zero.
+        val bridgeLm = obs.nasion ?: obs.noseBridge
+        if (bridgeLm != null) {
+            val (rayNx, _) = toScreenRay(bridgeLm)
+            val dirSign = if (basis.sX.x >= 0f) 1f else -1f
+            val distL = (rayNx - rayLx) * dirSign
+            val distR = (rayRx - rayNx) * dirSign
+            val maxDist = maxOf(distL, distR, 1e-4f)
+            if (distL <= 0.15f * maxDist) {
+                wL = 0f
+            } else if (distL < 0.40f * maxDist) {
+                wL = minOf(wL, smoothRamp(distL / maxDist, zeroAt = 0.15f, oneAt = 0.40f))
+            }
+            if (distR <= 0.15f * maxDist) {
+                wR = 0f
+            } else if (distR < 0.40f * maxDist) {
+                wR = minOf(wR, smoothRamp(distR / maxDist, zeroAt = 0.15f, oneAt = 0.40f))
+            }
+        }
+
+        // Ensure at least the nearer eye retains full weight if both got attenuated.
+        if (wL < 0.2f && wR < 0.2f) {
+            if (yawDeg >= 0f) wL = 1.0f else wR = 1.0f
+        }
+
+        val halfIpd = calibrator.ipdMeters * 0.5f
+        val fAvg = 0.5f * (intrinsics.fx + intrinsics.fy)
+
+        fun solveWeightedSystem(weightL: Float, weightR: Float): Vec3? {
+            val minW = minOf(weightL, weightR)
+            var h00 = 0.0
+            var h01 = 0.0
+            var h02 = 0.0
+            var h11 = 0.0
+            var h12 = 0.0
+            var h22 = 0.0
+            var g0 = 0.0
+            var g1 = 0.0
+            var g2 = 0.0
+            var activeLandmarkCount = 0
+
+            fun addLandmarkEquation(lm: Landmark2D?, faceLocal: Vec3, weight: Float) {
+                if (lm == null || weight <= 1e-4f) return
+                val (akF, bkF) = toScreenRay(lm)
+                val ak = akF.toDouble()
+                val bk = bkF.toDouble()
+                val dx = (basis.sX.x * faceLocal.x + basis.sY.x * faceLocal.y + basis.sFwd.x * faceLocal.z).toDouble()
+                val dy = (basis.sX.y * faceLocal.x + basis.sY.y * faceLocal.y + basis.sFwd.y * faceLocal.z).toDouble()
+                val dz = (basis.sX.z * faceLocal.x + basis.sY.z * faceLocal.y + basis.sFwd.z * faceLocal.z).toDouble()
+
+                val rhsX = ak * dz - dx
+                val rhsY = bk * dz - dy
+                val w = weight.toDouble()
+
+                h00 += w
+                h02 += -w * ak
+                h22 += w * ak * ak
+                g0 += w * rhsX
+                g2 += -w * ak * rhsX
+
+                h11 += w
+                h12 += -w * bk
+                h22 += w * bk * bk
+                g1 += w * rhsY
+                g2 += -w * bk * rhsY
+
+                activeLandmarkCount++
+            }
+
+            addLandmarkEquation(obs.leftIris, Vec3(-halfIpd, 0f, 0f), 4.5f * weightL)
+            addLandmarkEquation(obs.rightIris, Vec3(+halfIpd, 0f, 0f), 4.5f * weightR)
+
+            val cranialBoost = if (minW > 0.85f && !calibrator.isCalibrated()) {
+                0.25f
+            } else {
+                1.0f + (1.0f - minW) * 1.4f
+            }
+            addLandmarkEquation(obs.leftOuterCorner, calibrator.leftOuterAnchor, 1.15f * weightL * cranialBoost)
+            addLandmarkEquation(obs.leftInnerCorner, calibrator.leftInnerAnchor, 0.75f * weightL * cranialBoost)
+            addLandmarkEquation(obs.rightInnerCorner, calibrator.rightInnerAnchor, 0.75f * weightR * cranialBoost)
+            addLandmarkEquation(obs.rightOuterCorner, calibrator.rightOuterAnchor, 1.15f * weightR * cranialBoost)
+            addLandmarkEquation(obs.nasion, calibrator.nasionAnchor, 1.35f * cranialBoost)
+            addLandmarkEquation(obs.glabella, calibrator.glabellaAnchor, 1.10f * cranialBoost)
+            addLandmarkEquation(obs.noseBridge, calibrator.noseBridgeAnchor, 0.85f * cranialBoost)
+
+            // Visible near-eye iris diameter depth prior (calibrated to the user's iris diameter).
+            var irisDepthWeightedSum = 0.0
+            var irisDepthWeightSum = 0.0
+            if (obs.leftIrisDiamPx != null && obs.leftIrisDiamPx > 3.0f && weightL > 0.25f) {
+                val zIrisL = (calibrator.irisDiameterMeters * fAvg) / obs.leftIrisDiamPx
+                if (zIrisL in 0.16f..1.40f) {
+                    val zMidFromL = zIrisL + halfIpd * basis.sX.z
+                    irisDepthWeightedSum += zMidFromL * weightL
+                    irisDepthWeightSum += weightL
+                }
+            }
+            if (obs.rightIrisDiamPx != null && obs.rightIrisDiamPx > 3.0f && weightR > 0.25f) {
+                val zIrisR = (calibrator.irisDiameterMeters * fAvg) / obs.rightIrisDiamPx
+                if (zIrisR in 0.16f..1.40f) {
+                    val zMidFromR = zIrisR - halfIpd * basis.sX.z
+                    irisDepthWeightedSum += zMidFromR * weightR
+                    irisDepthWeightSum += weightR
+                }
+            }
+            if (irisDepthWeightSum > 0.0) {
+                val zIrisMid = irisDepthWeightedSum / irisDepthWeightSum
+                val singleEyeFrac = (1.0 - minW.toDouble()).coerceIn(0.0, 1.0)
+                // Keep clean binocular mode (minW >= 0.85) completely unbiased by default iris
+                // diameter so online frontal UserFaceCalibrator converges with zero self-bias,
+                // then smoothly ramp the calibrated iris depth prior up in single-eye profile.
+                val ramp = ((singleEyeFrac - 0.15) / 0.85).coerceIn(0.0, 1.0)
+                val wIrisZ = 0.095 * ramp
+                if (wIrisZ > 1e-6) {
+                    h22 += wIrisZ
+                    g2 += wIrisZ * zIrisMid
+                }
+            }
+
+            // Only engage temporal depth prior if landmarks are degenerate (<= 2) so fast
+            // handheld rotations never suffer stale-depth drag when cranial PnP is well-conditioned.
+            if (priorDepthMeters != null && priorDepthMeters in 0.20f..1.10f && activeLandmarkCount <= 2) {
+                val wPriorZ = 0.08
+                h22 += wPriorZ
+                g2 += wPriorZ * priorDepthMeters.toDouble()
+            }
+
+            return SymmetricSolver3x3.solve(h00, h01, h02, h11, h12, h22, g0, g1, g2)
+        }
+
+        // 2d. 1-pass rigid cranial residual guard on the far eye whenever head yaw > 14 deg:
+        //     If the far iris deviates significantly from the rigid near-eye + cranial prediction
+        //     (e.g. nose-bridge occlusion glitch), zero its weight cleanly before the final solve!
+        if (absYawDeg > 14f && minOf(wL, wR) > 0.01f) {
+            val nearOnly = if (yawDeg >= 0f) {
+                solveWeightedSystem(weightL = wL, weightR = 0f)
+            } else {
+                solveWeightedSystem(weightL = 0f, weightR = wR)
+            }
+            if (nearOnly != null && nearOnly.z in 0.16f..1.40f) {
+                val farLocal = if (yawDeg >= 0f) Vec3(+halfIpd, 0f, 0f) else Vec3(-halfIpd, 0f, 0f)
+                val farLm = if (yawDeg >= 0f) obs.rightIris else obs.leftIris
+                val predPt = nearOnly + basis.sX * farLocal.x + basis.sY * farLocal.y + basis.sFwd * farLocal.z
+                if (predPt.z > 0.12f) {
+                    val predRayX = predPt.x / predPt.z
+                    val predRayY = predPt.y / predPt.z
+                    val (obsRayX, obsRayY) = toScreenRay(farLm)
+                    val rayErr = hypot((obsRayX - predRayX).toDouble(), (obsRayY - predRayY).toDouble()).toFloat()
+                    // 0.015 rad ≈ 7.8px at fx=520: smooth Tukey gate crushes occluded outliers to 0.
+                    val gate = smoothFalloff(rayErr, startFade = 0.012f, zeroAt = 0.025f)
+                    if (yawDeg >= 0f) wR *= gate else wL *= gate
+                }
+            }
+        }
+
+        val minEyeWeight = minOf(wL, wR)
+        val solvedCam = solveWeightedSystem(wL, wR) ?: return null
+
+        if (!solvedCam.z.isFinite() || solvedCam.z < 0.14f || solvedCam.z > 1.60f) {
+            return null
+        }
+
+        val clampedZ = solvedCam.z.coerceIn(0.18f, 1.20f)
+        val scaleFix = clampedZ / solvedCam.z
+        val eyeCam = Vec3(solvedCam.x * scaleFix, solvedCam.y * scaleFix, clampedZ)
+
+        // 6. Online frontal anatomical calibration when viewing head-on with both eyes healthy.
+        //    CRITICAL: calibrate against pure binocular IPD depth (not cranial-blended depth)
+        //    to eliminate any scale self-bias feedback loop from default cranial anchor priors!
+        if (basis.fromFaceMatrix &&
+            absYawDeg < 12f &&
+            abs(basis.pitchDeg) < 12f &&
+            wL > 0.95f &&
+            wR > 0.95f
+        ) {
+            val raySpanIpd = hypot((rayRx - rayLx).toDouble(), (rayRy - rayLy).toDouble()).toFloat()
+            if (raySpanIpd > 1e-3f) {
+                val rxMid = 0.5f * (rayLx + rayRx)
+                val ryMid = 0.5f * (rayLy + rayRy)
+                val bx = basis.sX.x - basis.sX.z * rxMid
+                val by = basis.sX.y - basis.sX.z * ryMid
+                val projRatio = hypot(bx.toDouble(), by.toDouble()).toFloat().coerceIn(0.85f, 1.15f)
+                val zIpd = ((calibrator.ipdMeters * projRatio) / raySpanIpd).coerceIn(0.18f, 1.20f)
+                val eyeMidFromIpd = Vec3(rxMid * zIpd, ryMid * zIpd, zIpd)
+                calibrator.updateFromFrontalFrame(
+                    obs = obs,
+                    intrinsics = intrinsics,
+                    xSign = xSign,
+                    eyeMidCam = eyeMidFromIpd,
+                    sX = basis.sX,
+                    sY = basis.sY,
+                    sFwd = basis.sFwd
+                )
+            }
+        }
+
+        // 7. Classify tracking mode & anisotropic noise scales for the EKF.
+        val mode = when {
+            wL > 0.55f && wR > 0.55f -> EyeTrackingMode.BINOCULAR
+            wL >= wR && wR <= 0.55f -> EyeTrackingMode.SINGLE_EYE_LEFT
+            wR > wL && wL <= 0.55f -> EyeTrackingMode.SINGLE_EYE_RIGHT
+            else -> EyeTrackingMode.CRANIAL_PNP
+        }
+
+        val singleEyeBlend = 1f - minEyeWeight
+        val depthNoiseScale = 1.0f + 1.6f * singleEyeBlend + (if (calibrator.isCalibrated()) 0f else 0.4f * singleEyeBlend)
+        val rayNoiseScale = 1.0f + 0.30f * singleEyeBlend
+        val confidence = (0.55f + 0.45f * minEyeWeight).coerceIn(0.35f, 1.0f)
+
+        val eyeScreen = eyeCam + cameraOffsetFromScreenMeters
+        return EyeSolveResult(
+            eyeScreenMeters = eyeScreen,
+            depthMeters = clampedZ,
+            confidence = confidence,
+            usedForeshorteningCompensation = basis.fromFaceMatrix,
+            trackingMode = mode,
+            yawDeg = yawDeg,
+            leftEyeWeight = wL,
+            rightEyeWeight = wR,
+            depthNoiseScale = depthNoiseScale,
+            rayNoiseScale = rayNoiseScale
+        )
+    }
+
+    private fun smoothFalloff(value: Float, startFade: Float, zeroAt: Float): Float {
+        if (value <= startFade) return 1f
+        if (value >= zeroAt) return 0f
+        val u = (value - startFade) / (zeroAt - startFade)
+        return 1f - u * u * (3f - 2f * u)
+    }
+
+    private fun smoothRamp(value: Float, zeroAt: Float, oneAt: Float): Float {
+        if (value <= zeroAt) return 0f
+        if (value >= oneAt) return 1f
+        val u = (value - zeroAt) / (oneAt - zeroAt)
+        return u * u * (3f - 2f * u)
+    }
+
     private fun extractInterOcularUnitVector(matrix4x4: FloatArray?): Vec3? {
         if (matrix4x4 == null || matrix4x4.size < 16) return null
-        // Column 0 of column-major 4x4 facial transformation matrix is canonical face +X (left->right).
         val vx = matrix4x4[0]
         val vy = matrix4x4[1]
         val vz = matrix4x4[2]

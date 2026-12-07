@@ -87,7 +87,7 @@ class HeadPoseFusionTest {
     }
 
     @Test
-    fun occlusionDegradesSmoothlyAndReacquiresWithoutFrameJump() {
+    fun occlusionHoldsEdgeFor1Point5SecondsThenDegradesSmoothlyAndReacquiresWithoutJump() {
         val fusion = HeadPoseFusion()
         var tNs = 5_000_000_000L
         val dtRenderNs = 16_666_667L
@@ -102,10 +102,24 @@ class HeadPoseFusionTest {
             tNs += dtRenderNs
         }
 
-        // Simulate 2.5 seconds of complete face occlusion.
+        // Phase A: First 1.4 seconds of complete face loss -> MUST stay parked in EDGE_HOLD (no center snap-back!).
         var prev = fusion.sampleForRender(tNs, Quat.IDENTITY).eyeScreenMeters
         var maxStepMm = 0f
-        for (i in 0 until 150) {
+        for (i in 0 until 84) { // 1.4s
+            tNs += dtRenderNs
+            if (i % 2 == 0) fusion.onFaceLost(tNs)
+            val cur = fusion.sampleForRender(tNs, Quat.IDENTITY)
+            val stepMm = prev.distanceTo(cur.eyeScreenMeters) * 1000f
+            if (stepMm > maxStepMm) maxStepMm = stepMm
+            prev = cur.eyeScreenMeters
+        }
+        assertTrue(
+            "During 1.5s Edge-Hold, eye must stay parked near side profile (x=${prev.x}m), not snap to center",
+            prev.x > 0.16f
+        )
+
+        // Phase B: Continued complete face loss beyond 1.5s (next 4.5s) -> gently converges to default.
+        for (i in 0 until 270) {
             tNs += dtRenderNs
             if (i % 2 == 0) fusion.onFaceLost(tNs)
             val cur = fusion.sampleForRender(tNs, Quat.IDENTITY)
@@ -114,13 +128,13 @@ class HeadPoseFusionTest {
             prev = cur.eyeScreenMeters
         }
 
-        assertTrue("Occlusion degradation must converge near default view", prev.distanceTo(fusion.defaultEyeMeters) < 0.015f)
-        assertTrue("Occlusion degradation must not jump (maxStep=${maxStepMm}mm)", maxStepMm < 12f)
+        assertTrue("Post-Edge-Hold degradation must converge near default view", prev.distanceTo(fusion.defaultEyeMeters) < 0.015f)
+        assertTrue("Occlusion degradation must not jump (maxStep=${maxStepMm}mm)", maxStepMm < 10f)
 
-        // Sudden re-acquisition far on the left (-0.18, -0.05, 0.42): smoothstep prevents single-frame pop!
+        // Phase C: Sudden re-acquisition far on the left (-0.18, -0.05, 0.42): smoothstep prevents single-frame pop!
         val newEye = Vec3(-0.18f, -0.05f, 0.42f)
         var maxReacquireStepMm = 0f
-        for (i in 0 until 30) {
+        for (i in 0 until 36) {
             tNs += dtRenderNs
             if (i % 2 == 0) fusion.onCameraEyeSample(newEye, 1.0f, tNs, Quat.IDENTITY)
             val cur = fusion.sampleForRender(tNs, Quat.IDENTITY)

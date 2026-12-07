@@ -5,29 +5,51 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.LifecycleOwner
 import com.amazingfish.prizeclaw3d.math.Quat
 import com.amazingfish.prizeclaw3d.math.Vec3
 import com.amazingfish.prizeclaw3d.telemetry.OpticalTelemetry
+import java.io.File
 
 /**
- * Coordinates TYPE_GAME_ROTATION_VECTOR IMU sampling, decoupled CameraX + MediaPipe
- * front-camera tracking, quasi-inertial 1-Euro fusion, and telemetry recording.
+ * Coordinates 200Hz+ raw `TYPE_GYROSCOPE` OOSM sampling (with `TYPE_GAME_ROTATION_VECTOR`
+ * fallback), decoupled CameraX/Camera2 + MediaPipe front-camera cranial tracking,
+ * anisotropic ray/inverse-depth Kalman fusion, telemetry, and 15-second trace recording.
  */
 class HeadTrackerController(
     context: Context,
-    val fusion: HeadPoseFusion = HeadPoseFusion(),
-    val telemetry: OpticalTelemetry = OpticalTelemetry()
+    val rawGyroBuffer: RawGyroRingBuffer = RawGyroRingBuffer(capacity = 512),
+    val fusion: HeadPoseFusion = HeadPoseFusion(rawGyroBuffer = rawGyroBuffer),
+    val telemetry: OpticalTelemetry = OpticalTelemetry(),
+    val traceRecorder: TrackingTraceRecorder = TrackingTraceRecorder(durationSeconds = 15.0f)
 ) : SensorEventListener {
+
+    companion object {
+        private const val TAG = "HeadTrackerController"
+        private const val FALLBACK_GYRO_PERIOD_US = 5_000 // 200Hz cap fallback if FASTEST denied
+    }
 
     private val appContext = context.applicationContext
     private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val rawGyroSensor: Sensor? =
+        sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
     private val gameRotationSensor: Sensor? =
         sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
     private val gyroBuffer = GyroRingBuffer(capacity = 128)
-    private val cameraTracker = FrontCameraTracker(appContext, fusion, gyroBuffer, telemetry)
+    private val rawGyroClockCalibrator = ClockDomainCalibrator()
+    private val rotVecClockCalibrator = ClockDomainCalibrator()
+    private val cameraTracker = FrontCameraTracker(
+        context = appContext,
+        fusion = fusion,
+        gyroRingBuffer = gyroBuffer,
+        rawGyroRingBuffer = rawGyroBuffer,
+        telemetry = telemetry,
+        traceRecorder = traceRecorder
+    )
     private val tmpQuatWxyz = FloatArray(4)
     private var imuRegistered = false
 
@@ -36,12 +58,22 @@ class HeadTrackerController(
         screenSpec: ScreenPhysicalSpec,
         cameraPermissionGranted: Boolean
     ) {
-        if (!imuRegistered && gameRotationSensor != null) {
-            sensorManager.registerListener(
-                this,
-                gameRotationSensor,
-                SensorManager.SENSOR_DELAY_GAME
-            )
+        if (!imuRegistered) {
+            rawGyroClockCalibrator.reset()
+            rotVecClockCalibrator.reset()
+
+            rawGyroSensor?.let { gyro ->
+                try {
+                    sensorManager.registerListener(this, gyro, SensorManager.SENSOR_DELAY_FASTEST)
+                } catch (se: SecurityException) {
+                    // Android 12+ fallback if HIGH_SAMPLING_RATE_SENSORS is restricted.
+                    Log.w(TAG, "SENSOR_DELAY_FASTEST rejected; falling back to 200Hz raw gyro", se)
+                    sensorManager.registerListener(this, gyro, FALLBACK_GYRO_PERIOD_US)
+                }
+            }
+            gameRotationSensor?.let { rot ->
+                sensorManager.registerListener(this, rot, SensorManager.SENSOR_DELAY_GAME)
+            }
             imuRegistered = true
         }
         if (cameraPermissionGranted) {
@@ -50,6 +82,9 @@ class HeadTrackerController(
     }
 
     fun stop() {
+        if (traceRecorder.isRecording()) {
+            traceRecorder.stopAndFlushAsync()
+        }
         cameraTracker.stop()
         if (imuRegistered) {
             sensorManager.unregisterListener(this)
@@ -65,27 +100,55 @@ class HeadTrackerController(
         cameraTracker.mirrorHorizontalX = mirror
     }
 
+    fun startTraceRecording(
+        targetFile: File,
+        onComplete: (TrackingTraceRecorder.FinishSummary?, Throwable?) -> Unit
+    ): Boolean {
+        return traceRecorder.start(
+            nowBootNanos = SystemClock.elapsedRealtimeNanos(),
+            targetFile = targetFile,
+            initialMeta = null,
+            onComplete = onComplete
+        )
+    }
+
+    fun stopTraceRecording() {
+        traceRecorder.stopAndFlushAsync()
+    }
+
     fun sampleEyeForRender(renderTimestampNanos: Long): HeadPoseFusion.FusedEyeState {
         val fused = fusion.sampleForRender(renderTimestampNanos, gyroBuffer.latest())
         telemetry.recordRenderFrame(renderTimestampNanos, fused)
+        if (traceRecorder.isRecording()) {
+            traceRecorder.recordRender(renderTimestampNanos, fused.eyeScreenMeters, fused.state.name)
+        }
         return fused
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        val type = event.sensor.type
-        if (type == Sensor.TYPE_GAME_ROTATION_VECTOR || type == Sensor.TYPE_ROTATION_VECTOR) {
-            SensorManager.getQuaternionFromVector(tmpQuatWxyz, event.values)
-            // Android getQuaternionFromVector outputs [w, x, y, z].
-            val q = Quat(
-                x = tmpQuatWxyz[1],
-                y = tmpQuatWxyz[2],
-                z = tmpQuatWxyz[3],
-                w = tmpQuatWxyz[0]
-            )
-            // Always use elapsedRealtimeNanos() so IMU, CameraX, and Choreographer share
-            // the exact same clock domain even on Xiaomi/Qualcomm ROMs where Sensor/Camera
-            // hardware timestamps use CLOCK_MONOTONIC instead of CLOCK_BOOTTIME.
-            gyroBuffer.push(android.os.SystemClock.elapsedRealtimeNanos(), q)
+        val arrivalBootNanos = SystemClock.elapsedRealtimeNanos()
+        when (event.sensor.type) {
+            Sensor.TYPE_GYROSCOPE -> {
+                val bootNanos = rawGyroClockCalibrator.toBootTimeNanos(event.timestamp, arrivalBootNanos)
+                val wx = event.values[0]
+                val wy = event.values[1]
+                val wz = event.values[2]
+                rawGyroBuffer.push(bootNanos, wx, wy, wz)
+                if (traceRecorder.isRecording()) {
+                    traceRecorder.recordGyro(bootNanos, event.timestamp, wx, wy, wz)
+                }
+            }
+            Sensor.TYPE_GAME_ROTATION_VECTOR, Sensor.TYPE_ROTATION_VECTOR -> {
+                SensorManager.getQuaternionFromVector(tmpQuatWxyz, event.values)
+                val q = Quat(
+                    x = tmpQuatWxyz[1],
+                    y = tmpQuatWxyz[2],
+                    z = tmpQuatWxyz[3],
+                    w = tmpQuatWxyz[0]
+                )
+                val bootNanos = rotVecClockCalibrator.toBootTimeNanos(event.timestamp, arrivalBootNanos)
+                gyroBuffer.push(bootNanos, q)
+            }
         }
     }
 

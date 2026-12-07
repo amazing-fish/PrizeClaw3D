@@ -1,16 +1,18 @@
 package com.amazingfish.prizeclaw3d.telemetry
 
 import com.amazingfish.prizeclaw3d.math.Vec3
+import com.amazingfish.prizeclaw3d.tracking.EyeTrackingMode
 import com.amazingfish.prizeclaw3d.tracking.HeadPoseFusion
 import java.util.Arrays
 import kotlin.math.sqrt
 
 /**
  * Rolling optical and performance telemetry matching the project's objective acceptance criteria:
- *  - 10-second stationary 3D eye jitter RMS (target < 1.5 mm)
+ *  - 10-second stationary 3D eye jitter RMS (target < 1.2 mm)
  *  - Render frame time P99 (target <= 16.6 ms / 60 fps)
  *  - Front-camera MediaPipe tracking FPS (target >= 30 fps)
- *  - Pipeline age (camera timestamp -> render timestamp) for Motion-to-Photon verification
+ *  - Pipeline age (calibrated hardware exposure midpoint -> render timestamp)
+ *  - Active single-eye / binocular / Edge-Hold regime, head yaw, and raw gyro OOSM rate
  */
 class OpticalTelemetry {
 
@@ -23,7 +25,12 @@ class OpticalTelemetry {
         val renderP99Ms: Float,
         val cameraAgeMs: Float,
         val trackingState: HeadPoseFusion.TrackingState,
+        val trackingMode: EyeTrackingMode,
+        val yawDeg: Float,
         val gyroPredicted: Boolean,
+        val oosmGyroActive: Boolean,
+        val gyroRateHz: Float,
+        val faceCalibrated: Boolean,
         val usedForeshortening: Boolean,
         val calibratedFromLensIntrinsic: Boolean,
         val activeDelegate: String
@@ -52,8 +59,13 @@ class OpticalTelemetry {
 
     private var latestEyeMeters = Vec3(0f, 0.02f, 0.45f)
     private var latestState = HeadPoseFusion.TrackingState.DEGRADING_TO_DEFAULT
+    private var latestMode = EyeTrackingMode.BINOCULAR
+    private var latestYawDeg = 0f
     private var latestCameraAgeMs = 0f
     private var latestGyroPredicted = false
+    private var latestOosmGyroActive = false
+    private var latestGyroRateHz = 0f
+    private var latestFaceCalibrated = false
     private var latestUsedForeshortening = false
     private var latestCalibratedLens = false
     private var latestDelegate = "INIT"
@@ -63,7 +75,9 @@ class OpticalTelemetry {
         timestampNanos: Long,
         usedForeshortening: Boolean,
         calibratedFromLensIntrinsic: Boolean,
-        delegateName: String
+        delegateName: String,
+        gyroRateHz: Float = 0f,
+        faceCalibrated: Boolean = false
     ) {
         trackTimestampsNanos[trackHead] = timestampNanos
         trackHead = (trackHead + 1) % trackTimestampsNanos.size
@@ -71,6 +85,8 @@ class OpticalTelemetry {
         latestUsedForeshortening = usedForeshortening
         latestCalibratedLens = calibratedFromLensIntrinsic
         latestDelegate = delegateName
+        latestGyroRateHz = gyroRateHz
+        latestFaceCalibrated = faceCalibrated
     }
 
     @Synchronized
@@ -90,8 +106,11 @@ class OpticalTelemetry {
 
         latestEyeMeters = fused.eyeScreenMeters
         latestState = fused.state
+        latestMode = fused.trackingMode
+        latestYawDeg = fused.yawDeg
         latestCameraAgeMs = fused.lastCameraSampleAgeMs
         latestGyroPredicted = fused.gyroPredicted
+        latestOosmGyroActive = fused.oosmGyroActive
 
         eyeTimeNanos[eyeHead] = renderTimestampNanos
         eyeX[eyeHead] = fused.eyeScreenMeters.x
@@ -109,7 +128,6 @@ class OpticalTelemetry {
 
     @Synchronized
     fun snapshot(nowNanos: Long): Snapshot {
-        // Compute render P99 and average FPS
         var p99Ms = 0f
         var renderFps = 0f
         if (frameCount > 0) {
@@ -123,7 +141,6 @@ class OpticalTelemetry {
             if (meanMs > 0.1f) renderFps = 1000f / meanMs
         }
 
-        // Compute tracking FPS
         var trackFps = 0f
         if (trackCount >= 2) {
             val oldestIdx = (trackHead - trackCount + trackTimestampsNanos.size) % trackTimestampsNanos.size
@@ -134,7 +151,6 @@ class OpticalTelemetry {
             }
         }
 
-        // Compute 10-second 3D RMS jitter in millimeters
         val cutoffNanos = nowNanos - 10_000_000_000L
         var n = 0
         var sumX = 0.0
@@ -182,7 +198,12 @@ class OpticalTelemetry {
             renderP99Ms = p99Ms,
             cameraAgeMs = latestCameraAgeMs,
             trackingState = latestState,
+            trackingMode = latestMode,
+            yawDeg = latestYawDeg,
             gyroPredicted = latestGyroPredicted,
+            oosmGyroActive = latestOosmGyroActive,
+            gyroRateHz = latestGyroRateHz,
+            faceCalibrated = latestFaceCalibrated,
             usedForeshortening = latestUsedForeshortening,
             calibratedFromLensIntrinsic = latestCalibratedLens,
             activeDelegate = latestDelegate
