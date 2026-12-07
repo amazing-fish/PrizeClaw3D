@@ -672,4 +672,298 @@ class TrackingTraceReplayTest {
             beat30HzMm < 0.5
         )
     }
+
+    @Test
+    fun clockDomainCalibratorExactBootAndMonotonicZeroTransportBias() {
+        val calibrator = ClockDomainCalibrator()
+        val bootMinusMonoNs = 9L * 3600L * 1_000_000_000L + 500_000_000_000L
+
+        // Case 1: Hardware timestamp already in CLOCK_BOOTTIME with 18ms transport + 10ms exposure.
+        val trueStartBootNs = 60_000_000_000_000L
+        val exposureNs = 10_000_000L
+        val arrivalBootNs = trueStartBootNs + exposureNs + 18_000_000L
+        val arrivalMonoNs = arrivalBootNs - bootMinusMonoNs
+        val mappedBoot = calibrator.calibrateCameraExposureMidpoint(
+            sensorTimestampNanos = trueStartBootNs,
+            exposureTimeNanos = exposureNs,
+            arrivalBootNanos = arrivalBootNs,
+            arrivalMonoNanos = arrivalMonoNs
+        )
+        assertTrue(
+            "BOOTTIME hardware timestamp must retain exact midpoint with ZERO transport bias (err=${mappedBoot - (trueStartBootNs + 5_000_000L)}ns)",
+            abs(mappedBoot - (trueStartBootNs + 5_000_000L)) < 1_000L
+        )
+
+        // Case 2: Xiaomi/Qualcomm HAL timestamp in CLOCK_MONOTONIC with 22ms transport + 14ms exposure.
+        calibrator.reset()
+        val monoHwTs = trueStartBootNs - bootMinusMonoNs
+        val exposure2Ns = 14_000_000L
+        val arrival2BootNs = trueStartBootNs + exposure2Ns + 22_000_000L
+        val arrival2MonoNs = arrival2BootNs - bootMinusMonoNs
+        val mappedMono = calibrator.calibrateCameraExposureMidpoint(
+            sensorTimestampNanos = monoHwTs,
+            exposureTimeNanos = exposure2Ns,
+            arrivalBootNanos = arrival2BootNs,
+            arrivalMonoNanos = arrival2MonoNs
+        )
+        assertTrue(
+            "MONOTONIC hardware timestamp must convert to exact BOOTTIME midpoint with ZERO transport bias (err=${mappedMono - (trueStartBootNs + 7_000_000L)}ns)",
+            abs(mappedMono - (trueStartBootNs + 7_000_000L)) < 1_000L
+        )
+    }
+
+    @Test
+    fun eyeballSaccadesAndBlinksDoNotJiggle3DCameraWithStationaryHead() {
+        val rng = Random(9191L)
+        val trueEye = Vec3(0.01f, 0.015f, 0.45f)
+        val meta = TrackingTraceCodec.TraceMeta(
+            version = "0.5.0-test",
+            screenWidthMeters = 0.068,
+            screenHeightMeters = 0.150,
+            intrinsics = intrinsics,
+            cameraOffsetMeters = camOffset,
+            imageHorizontallyMirrored = false
+        )
+
+        val jsonLines = ArrayList<String>(2500)
+        jsonLines.add(TrackingTraceCodec.encodeMeta(meta))
+
+        val tStartNs = 70_000_000_000L
+        val totalNs = 6_000_000_000L
+
+        // Stationary phone gyro
+        var tGyro = tStartNs
+        while (tGyro <= tStartNs + totalNs) {
+            jsonLines.add(
+                TrackingTraceCodec.encodeGyro(
+                    TrackingTraceCodec.TraceEvent.GyroEvent(tGyro, tGyro, 0f, 0f, 0f)
+                )
+            )
+            tGyro += 5_000_000L
+        }
+
+        // 30fps camera: 1.5s calm calibration, then 4.5s of aggressive ±15 deg eyeball saccades (±3.5mm
+        // anterior iris shift) and periodic blinks (eyelids closing + 8px iris teleport!) while skull stays still!
+        val baseObs = synthesizeFaceObservation(trueEye, yawRad = 0f, rng = null, landmarkNoisePx = 0f)
+        val eyeCam = trueEye - camOffset
+        val trueMidBridge = Vec3(0f, -0.005f, 0.012f)
+        val midBridgeLmClean = projectScreenCamPoint(eyeCam + Vec3(trueMidBridge.x, trueMidBridge.y, -trueMidBridge.z), null, 0f)
+
+        var tCam = tStartNs
+        var frameIdx = 0
+        while (tCam <= tStartNs + totalNs) {
+            val tSec = (tCam - tStartNs) * 1e-9
+            val inSaccadePhase = tSec >= 1.5
+            // Every ~0.4s eye darts horizontally/vertically, and every ~1.2s eye blinks for 4 frames!
+            val isBlink = inSaccadePhase && ((frameIdx % 36) in 10..13)
+            val saccadeU = if (inSaccadePhase) (0.0065 * sin(tSec * 9.5)).toFloat() else 0f // ~±3.1px = ±3mm iris shift!
+            val saccadeV = if (inSaccadePhase) (0.0035 * cos(tSec * 6.2)).toFloat() else 0f
+            val blinkPullV = if (isBlink) 0.012f else 0f
+
+            // Open eyelids: gap ≈ 0.016 normalized V; closed blink: gap ≈ 0.002
+            val halfLidGap = if (isBlink) 0.0012f else 0.0085f
+            val lMidY = baseObs.leftIris.v
+            val rMidY = baseObs.rightIris.v
+
+            val obs = FaceObservation(
+                leftIris = Landmark2D(
+                    baseObs.leftIris.u + saccadeU + (rng.nextGaussian() * 0.0005).toFloat(),
+                    baseObs.leftIris.v + saccadeV + blinkPullV + (rng.nextGaussian() * 0.0005).toFloat()
+                ),
+                rightIris = Landmark2D(
+                    baseObs.rightIris.u + saccadeU + (rng.nextGaussian() * 0.0005).toFloat(),
+                    baseObs.rightIris.v + saccadeV + blinkPullV + (rng.nextGaussian() * 0.0005).toFloat()
+                ),
+                leftIrisDiamPx = baseObs.leftIrisDiamPx,
+                rightIrisDiamPx = baseObs.rightIrisDiamPx,
+                leftOuterCorner = projectScreenCamPoint(eyeCam + Vec3(trueLeftOuter.x, trueLeftOuter.y, -trueLeftOuter.z), rng, 0.30f),
+                leftInnerCorner = projectScreenCamPoint(eyeCam + Vec3(trueLeftInner.x, trueLeftInner.y, -trueLeftInner.z), rng, 0.30f),
+                rightInnerCorner = projectScreenCamPoint(eyeCam + Vec3(trueRightInner.x, trueRightInner.y, -trueRightInner.z), rng, 0.30f),
+                rightOuterCorner = projectScreenCamPoint(eyeCam + Vec3(trueRightOuter.x, trueRightOuter.y, -trueRightOuter.z), rng, 0.30f),
+                nasion = projectScreenCamPoint(eyeCam + Vec3(trueNasion.x, trueNasion.y, -trueNasion.z), rng, 0.30f),
+                noseBridge = projectScreenCamPoint(eyeCam + Vec3(trueBridge.x, trueBridge.y, -trueBridge.z), rng, 0.30f),
+                glabella = projectScreenCamPoint(eyeCam + Vec3(trueGlabella.x, trueGlabella.y, -trueGlabella.z), rng, 0.30f),
+                faceTransformColumnMajor4x4 = baseObs.faceTransformColumnMajor4x4,
+                midBridge = Landmark2D(
+                    midBridgeLmClean.u + (rng.nextGaussian() * 0.0006).toFloat(),
+                    midBridgeLmClean.v + (rng.nextGaussian() * 0.0005).toFloat()
+                ),
+                leftUpperLid = Landmark2D(baseObs.leftIris.u, lMidY - halfLidGap),
+                leftLowerLid = Landmark2D(baseObs.leftIris.u, lMidY + halfLidGap),
+                rightUpperLid = Landmark2D(baseObs.rightIris.u, rMidY - halfLidGap),
+                rightLowerLid = Landmark2D(baseObs.rightIris.u, rMidY + halfLidGap)
+            )
+
+            jsonLines.add(
+                TrackingTraceCodec.encodeCamera(
+                    TrackingTraceCodec.TraceEvent.CameraEvent(
+                        timestampBootNanos = tCam,
+                        arrivalBootNanos = tCam + 38_000_000L,
+                        sensorHwTimestampNanos = tCam,
+                        exposureTimeNanos = 10_000_000L,
+                        observation = obs
+                    )
+                )
+            )
+            tCam += 33_333_333L
+            frameIdx++
+        }
+
+        val renderTs = ArrayList<Long>(400)
+        var tRen = tStartNs
+        while (tRen <= tStartNs + totalNs) {
+            renderTs.add(tRen)
+            tRen += 16_666_667L
+        }
+
+        val parsed = TrackingTraceCodec.parseLines(jsonLines.asSequence())
+        val replayed = TrackingTraceReplayer.replay(parsed, renderTs)
+
+        val evalFrames = replayed.frames.filter { (it.timestampBootNanos - tStartNs) >= 1_500_000_000L }
+            .map { it.fused.eyeScreenMeters }
+        val mx = evalFrames.map { it.x.toDouble() }.average()
+        val my = evalFrames.map { it.y.toDouble() }.average()
+        val mz = evalFrames.map { it.z.toDouble() }.average()
+
+        var maxExcursionMm = 0.0
+        val rmsMm = sqrt(
+            evalFrames.map {
+                val dx = it.x - mx
+                val dy = it.y - my
+                val dz = it.z - mz
+                val d = sqrt(dx * dx + dy * dy + dz * dz) * 1000.0
+                if (d > maxExcursionMm) maxExcursionMm = d
+                dx * dx + dy * dy + dz * dz
+            }.average()
+        ) * 1000.0
+
+        assertTrue(
+            "Eyeball saccades + blinks with stationary head must keep 3D RMS < 0.8mm, got ${"%.3f".format(rmsMm)} mm",
+            rmsMm < 0.8
+        )
+        assertTrue(
+            "Max blink/saccade excursion must stay < 2.5mm, got ${"%.3f".format(maxExcursionMm)} mm",
+            maxExcursionMm < 2.5
+        )
+    }
+
+    @Test
+    fun stationaryPhoneMovingHeadUnderRealistic2PxMobileNoiseStaysSilkySmooth() {
+        val rng = Random(2027L)
+        val cameraLagNs = 42_000_000L
+
+        fun trueHeadAtSec(tSec: Double): Pair<Vec3, Float> {
+            if (tSec < 1.0) return Vec3(0f, 0.015f, 0.45f) to 0f
+            val phase = (tSec - 1.0) * 1.15
+            val angle = Math.toRadians(28.0) * sin(phase)
+            val x = (0.45 * sin(angle)).toFloat()
+            val z = (0.45 * cos(angle)).toFloat()
+            val headYaw = (angle * 0.45).toFloat()
+            return Vec3(x, 0.015f, z) to headYaw
+        }
+
+        val meta = TrackingTraceCodec.TraceMeta(
+            version = "0.5.0-test",
+            screenWidthMeters = 0.068,
+            screenHeightMeters = 0.150,
+            intrinsics = intrinsics,
+            cameraOffsetMeters = camOffset,
+            imageHorizontallyMirrored = false
+        )
+
+        val jsonLines = ArrayList<String>(4000)
+        jsonLines.add(TrackingTraceCodec.encodeMeta(meta))
+
+        val tStartNs = 80_000_000_000L
+        val totalNs = 7_000_000_000L
+
+        // Stationary phone (gyro = 0 + micro sensor noise)
+        var tGyro = tStartNs
+        while (tGyro <= tStartNs + totalNs) {
+            jsonLines.add(
+                TrackingTraceCodec.encodeGyro(
+                    TrackingTraceCodec.TraceEvent.GyroEvent(
+                        tGyro, tGyro,
+                        (rng.nextGaussian() * 0.002).toFloat(),
+                        (rng.nextGaussian() * 0.002).toFloat(),
+                        (rng.nextGaussian() * 0.002).toFloat()
+                    )
+                )
+            )
+            tGyro += 5_000_000L
+        }
+
+        // Harsh mobile camera stream: irregular 25-30fps (33..45ms intervals), 2.0px iris noise,
+        // 1.2px bony corner noise, and ±2 deg MediaPipe matrix yaw jitter!
+        var tCam = tStartNs
+        var camCount = 0
+        while (tCam <= tStartNs + totalNs) {
+            val tSec = (tCam - tStartNs) * 1e-9
+            val (eye, yawRad) = trueHeadAtSec(tSec)
+            val yawJitter = Math.toRadians(rng.nextGaussian() * 2.0).toFloat()
+            val noisyBoneObs = synthesizeFaceObservation(eye, yawRad = yawRad + yawJitter, rng = rng, landmarkNoisePx = 1.2f)
+            // Add extra 2.0px total noise to iris centers
+            val extraIrisU = (rng.nextGaussian() * 1.6 / intrinsics.imageWidthPx).toFloat()
+            val extraIrisV = (rng.nextGaussian() * 1.6 / intrinsics.imageHeightPx).toFloat()
+            val eyeCam = eye - camOffset
+            val c = cos(yawRad); val s = sin(yawRad)
+            val mbWorld = eyeCam + Vec3(0f, -0.005f, 0f) + Vec3(s, 0f, -c) * 0.012f
+            val obs = noisyBoneObs.copy(
+                leftIris = Landmark2D(noisyBoneObs.leftIris.u + extraIrisU, noisyBoneObs.leftIris.v + extraIrisV),
+                rightIris = Landmark2D(noisyBoneObs.rightIris.u - extraIrisU, noisyBoneObs.rightIris.v + extraIrisV),
+                midBridge = projectScreenCamPoint(mbWorld, rng, 1.2f)
+            )
+
+            jsonLines.add(
+                TrackingTraceCodec.encodeCamera(
+                    TrackingTraceCodec.TraceEvent.CameraEvent(
+                        timestampBootNanos = tCam,
+                        arrivalBootNanos = tCam + cameraLagNs,
+                        sensorHwTimestampNanos = tCam,
+                        exposureTimeNanos = 12_000_000L,
+                        observation = obs
+                    )
+                )
+            )
+            val dtCamNs = if (camCount % 5 == 3) 45_000_000L else 33_333_333L
+            tCam += dtCamNs
+            camCount++
+        }
+
+        val renderTs = ArrayList<Long>(500)
+        var tRen = tStartNs
+        while (tRen <= tStartNs + totalNs) {
+            renderTs.add(tRen)
+            tRen += 16_666_667L
+        }
+
+        val parsed = TrackingTraceCodec.parseLines(jsonLines.asSequence())
+        val replayed = TrackingTraceReplayer.replay(parsed, renderTs)
+
+        val evalStartNs = tStartNs + 1_300_000_000L
+        val frames = replayed.frames.filter { it.timestampBootNanos >= evalStartNs }
+        val xResiduals = frames.map { frame ->
+            val tSec = (frame.timestampBootNanos - tStartNs) * 1e-9
+            val (gt, _) = trueHeadAtSec(tSec)
+            frame.fused.eyeScreenMeters.x - gt.x
+        }
+        val beat30HzMm = TrackingTraceReplayer.dftAmplitudeMm(xResiduals, sampleRateHz = 60.0, targetFreqHz = 30.0)
+
+        // 2nd-difference RMS measures visible high-frequency shudder on 60fps display!
+        val secondDiffErr = ArrayList<Double>()
+        for (i in 1 until frames.size - 1) {
+            val mid = (frames[i - 1].fused.eyeScreenMeters + frames[i + 1].fused.eyeScreenMeters) * 0.5f
+            secondDiffErr.add((frames[i].fused.eyeScreenMeters - mid).length().toDouble())
+        }
+        val hfJitterMm = sqrt(secondDiffErr.map { it * it }.average()) * 1000.0
+
+        assertTrue(
+            "60fps 2nd-difference jitter RMS under 2px harsh noise must be < 0.45mm, got ${"%.3f".format(hfJitterMm)} mm",
+            hfJitterMm < 0.45
+        )
+        assertTrue(
+            "30Hz beat amplitude under irregular 25-30fps noise must be < 0.25mm, got ${"%.3f".format(beat30HzMm)} mm",
+            beat30HzMm < 0.25
+        )
+    }
 }

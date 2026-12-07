@@ -87,7 +87,7 @@ class HeadPoseFusionTest {
     }
 
     @Test
-    fun occlusionHoldsEdgeFor1Point5SecondsThenDegradesSmoothlyAndReacquiresWithoutJump() {
+    fun occlusionHoldsEdgeFor2SecondsThenDegradesSmoothlyAndReacquiresWithoutJump() {
         val fusion = HeadPoseFusion()
         var tNs = 5_000_000_000L
         val dtRenderNs = 16_666_667L
@@ -102,10 +102,10 @@ class HeadPoseFusionTest {
             tNs += dtRenderNs
         }
 
-        // Phase A: First 1.4 seconds of complete face loss -> MUST stay parked in EDGE_HOLD (no center snap-back!).
+        // Phase A: First 1.9 seconds of complete face loss -> MUST stay parked in EDGE_HOLD (no center snap-back!).
         var prev = fusion.sampleForRender(tNs, Quat.IDENTITY).eyeScreenMeters
         var maxStepMm = 0f
-        for (i in 0 until 84) { // 1.4s
+        for (i in 0 until 114) { // 1.9s < 2.0s edgeHoldSeconds
             tNs += dtRenderNs
             if (i % 2 == 0) fusion.onFaceLost(tNs)
             val cur = fusion.sampleForRender(tNs, Quat.IDENTITY)
@@ -114,12 +114,12 @@ class HeadPoseFusionTest {
             prev = cur.eyeScreenMeters
         }
         assertTrue(
-            "During 1.5s Edge-Hold, eye must stay parked near side profile (x=${prev.x}m), not snap to center",
+            "During 2.0s Edge-Hold, eye must stay parked near side profile (x=${prev.x}m), not snap to center",
             prev.x > 0.16f
         )
 
-        // Phase B: Continued complete face loss beyond 1.5s (next 4.5s) -> gently converges to default.
-        for (i in 0 until 270) {
+        // Phase B: Continued complete face loss beyond 2.0s (next 5.0s) -> gently converges to default.
+        for (i in 0 until 300) {
             tNs += dtRenderNs
             if (i % 2 == 0) fusion.onFaceLost(tNs)
             val cur = fusion.sampleForRender(tNs, Quat.IDENTITY)
@@ -145,5 +145,46 @@ class HeadPoseFusionTest {
 
         assertTrue("Reacquisition must blend smoothly without single-frame pop (maxStep=${maxReacquireStepMm}mm)", maxReacquireStepMm < 25f)
         assertTrue("Reacquisition must reach new eye position", prev.distanceTo(newEye) < 0.015f)
+    }
+
+    @Test
+    fun slowContinuousFallbackRotationAccumulatesAcrossDeadband() {
+        val fusion = HeadPoseFusion() // non-OOSM fallback path (rawGyroBuffer == null)
+        var tNs = 3_000_000_000L
+        val dtCamNs = 33_333_333L
+        val dtRenderNs = 8_333_333L // 120Hz render
+
+        // Establish steady tracking at (0, 0, 0.45) with identity device orientation.
+        for (i in 0..25) {
+            fusion.onCameraEyeSample(Vec3(0f, 0f, 0.45f), 1.0f, tNs, Quat.IDENTITY)
+            fusion.sampleForRender(tNs, Quat.IDENTITY)
+            tNs += dtCamNs
+        }
+
+        // First move past the initial deadband ramp (-1.0 deg) and let the spring settle.
+        val qStart = Quat.fromAxisAngle(Vec3.UNIT_Y, Math.toRadians(-1.0).toFloat())
+        var startX = 0f
+        for (i in 0 until 10) {
+            tNs += dtRenderNs
+            startX = fusion.sampleForRender(tNs, qStart).eyeScreenMeters.x
+        }
+
+        // Slowly rotate -0.03 deg/frame (< tremorDeadbandRad * 0.5 = 0.035 deg) over 10 frames (-1.0 -> -1.3 deg).
+        // Anchoring lastRenderDeviceQuat inside the deadband lets every 2 frames accumulate 0.06 deg > 0.035 deg
+        // and feed forward immediately instead of dropping every sub-deadband increment.
+        var endX = startX
+        for (k in 1..10) {
+            tNs += dtRenderNs
+            val angleDeg = -1.0 - 0.03 * k
+            val qNow = Quat.fromAxisAngle(Vec3.UNIT_Y, Math.toRadians(angleDeg).toFloat())
+            endX = fusion.sampleForRender(tNs, qNow).eyeScreenMeters.x
+        }
+
+        val expectedDeltaX = (0.45 * (kotlin.math.sin(Math.toRadians(1.3)) - kotlin.math.sin(Math.toRadians(1.0)))).toFloat()
+        val actualDeltaX = endX - startX
+        assertTrue(
+            "Slow continuous fallback rotation must accumulate past deadband and feed forward (>= 80% of ${"%.4f".format(expectedDeltaX)}m), got ${"%.4f".format(actualDeltaX)}m",
+            actualDeltaX >= expectedDeltaX * 0.80f && actualDeltaX <= expectedDeltaX * 1.10f
+        )
     }
 }

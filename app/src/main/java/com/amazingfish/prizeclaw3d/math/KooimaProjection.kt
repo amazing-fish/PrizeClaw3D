@@ -1,6 +1,8 @@
 package com.amazingfish.prizeclaw3d.math
 
 import kotlin.math.min
+import kotlin.math.tan
+import kotlin.math.tanh
 
 /**
  * Exact Robert Kooima (2009) Generalized Off-Axis Perspective Projection.
@@ -130,6 +132,8 @@ object KooimaProjection {
         nominalViewingDistanceMeters: Double = 0.45,
         windowDepthRatio: Double = 1.85,
         parallaxAngleGain: Double = 1.0,
+        parallaxAngleGainY: Double = parallaxAngleGain,
+        maxVirtualAngleDeg: Double = 62.0,
         nearVirtual: Double = 0.05,
         farVirtual: Double = 25.0
     ): OffAxisCameraMatrices {
@@ -139,8 +143,14 @@ object KooimaProjection {
             virtualWidthMeters = virtualWidthMeters
         )
         val ezPhys = eyePhysicalMeters.z.toDouble().coerceIn(0.20, 1.00)
-        val tanX = (eyePhysicalMeters.x.toDouble() / ezPhys) * parallaxAngleGain
-        val tanY = (eyePhysicalMeters.y.toDouble() / ezPhys) * parallaxAngleGain
+        val rawTanX = (eyePhysicalMeters.x.toDouble() / ezPhys) * parallaxAngleGain
+        val rawTanY = (eyePhysicalMeters.y.toDouble() / ezPhys) * parallaxAngleGainY
+
+        // Smooth tanh soft-saturation allows wide ergonomic peeking (up to maxVirtualAngleDeg)
+        // within a compact portrait front-camera FoV while preserving exact z = 0 lock!
+        val maxTan = tan(Math.toRadians(maxVirtualAngleDeg.coerceIn(30.0, 75.0)))
+        val tanX = maxTan * tanh(rawTanX / maxTan)
+        val tanY = maxTan * tanh(rawTanY / maxTan)
 
         // Real physical lean-in / lean-back modulates virtual eye distance naturally around d0.
         val depthRatio = (ezPhys / nominalViewingDistanceMeters).coerceIn(0.60, 1.65)

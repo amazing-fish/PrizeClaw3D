@@ -122,4 +122,42 @@ class KooimaProjectionTest {
         val ratio = backHalfSpan / frontHalfSpan
         assertTrue("Expected natural perspective shrinkage (ratio < 0.80), got $ratio", ratio < 0.80)
     }
+
+    @Test
+    fun dioramaWindowExpandsComfortableHeadAngleToWideVirtualPeekWhileLockingZeroParallax() {
+        // ±25 deg comfortable physical turn -> >= 36 deg virtual diorama peek
+        val phys25 = Vec3((0.45 * kotlin.math.tan(Math.toRadians(25.0))).toFloat(), 0f, 0.45f)
+        val m25 = KooimaProjection.computeForDioramaWindow(
+            physicalScreenWidthMeters = phoneW,
+            physicalScreenHeightMeters = phoneH,
+            eyePhysicalMeters = phys25,
+            windowDepthRatio = 1.78,
+            parallaxAngleGain = 1.65,
+            parallaxAngleGainY = 1.40,
+            maxVirtualAngleDeg = 62.0
+        )
+        val virtAngle25 = Math.toDegrees(kotlin.math.atan2(m25.eyeWorld.x, m25.eyeWorld.z))
+        assertTrue("±25° physical turn must produce >= 36° virtual peek, got $virtAngle25°", virtAngle25 >= 36.0)
+
+        // ±45 deg deep side profile -> >= 52 deg virtual peek (without violating tanh soft limit)
+        val phys45 = Vec3(0.45f, 0.20f, 0.45f)
+        val m45 = KooimaProjection.computeForDioramaWindow(
+            physicalScreenWidthMeters = phoneW,
+            physicalScreenHeightMeters = phoneH,
+            eyePhysicalMeters = phys45,
+            windowDepthRatio = 1.78,
+            parallaxAngleGain = 1.65,
+            parallaxAngleGainY = 1.40,
+            maxVirtualAngleDeg = 62.0
+        )
+        val virtAngle45 = Math.toDegrees(kotlin.math.atan2(m45.eyeWorld.x, m45.eyeWorld.z))
+        assertTrue("±45° physical turn must produce >= 52° virtual peek, got $virtAngle45°", virtAngle45 >= 52.0 && virtAngle45 < 62.1)
+
+        // Verify exact z=0 zero-parallax lock remains invariant at extreme ±45° virtual peek
+        val hw = m45.aperture.width * 0.5
+        val hh = m45.aperture.height * 0.5
+        assertEquals(-1.0, m45.projectToNdc(Vec3d(-hw, -hh, 0.0)).x, 1e-6)
+        assertEquals(+1.0, m45.projectToNdc(Vec3d(+hw, +hh, 0.0)).x, 1e-6)
+        assertEquals(+1.0, m45.projectToNdc(Vec3d(+hw, +hh, 0.0)).y, 1e-6)
+    }
 }

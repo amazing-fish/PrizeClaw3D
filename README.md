@@ -21,6 +21,11 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
   - 射线角 $(r_x, r_y)$ 与逆深度 $\rho = 1/Z$ 解耦的各向异性二阶恒速 Kalman 滤波（`HeadPoseFusion.kt`），切断单目深度噪声向横向视差的耦合
   - 正视在线个体解剖标定 + 单眼遮挡连续降权 + 多点刚体颅骨 PnP（`CranialPoseModel.kt`、`EyePositionSolver.kt`）+ 1.5s **Edge-Hold** 边缘保持与陀螺仪相对姿态延续，根治侧脸弹回屏幕中央
   - Debug HUD 内置 **Rec Trace 15s** 零卡顿内存录制 JSONL 轨迹（保存至 `Android/data/com.amazingfish.prizeclaw3d/files/traces/`）与离线 JVM 回放回归验证套件（`TrackingTraceRecorder.kt`、`TrackingTraceReplayTest.kt`）
+- [x] **v0.5.0（`v0.5.0-steady-wide`：眼球微颤绝缘 + 临界阻尼平滑 + 宽视角离轴扩张）**
+  - **刚体颅骨主导 PnP & 眨眼门控**：以鼻根、眉心桥（`#197`）与内外眼角等刚体骨性特征为主导，大幅下调虹膜权重并加入 EAR 眨眼门控（`CranialPoseModel.kt`、`EyePositionSolver.kt`），消除“手机与头静止、仅眼球扫视或眨眼”引发的镜头微颤
+  - **无传输偏置时钟校准 & 双缓冲防撕裂**：`ClockDomainCalibrator` 基于同步成对硬件时间戳对齐 `CLOCK_BOOTTIME` / `CLOCK_MONOTONIC`，消除 15–25ms ISP 传输延迟偏置；`FrontCameraTracker` 改用双槽 Ping-Pong 图像缓冲与原子飞行门控，杜绝异步撕裂
+  - **二阶临界阻尼稳像 & 2.0s Edge-Hold**：微死区各向异性恒速 Kalman、18ms 头部前瞻上限与零 Z 轴速度外推叠加陀螺仪前馈参考系下的二阶临界阻尼 `smoothDamp3D`（`HeadPoseFusion.kt`），兼顾跟手性与静态稳定性
+  - **宽视角离轴透视 & 深化机台空间**：`KooimaProjection.computeForDioramaWindow()` 引入水平 `1.65x` / 垂直 `1.40x` 广角视差增益与 `62°` 平滑 `tanh` 软限幅（保持 $z=0$ 零视差严格锁死），配合 `ClawMachineScene.kt` 深化加宽舞台围壁，并通过 GitHub Actions（`.github/workflows/release-apk.yml`）自动构建并随 GitHub Release 分发 Debug APK
 
 ## 构建与验证
 

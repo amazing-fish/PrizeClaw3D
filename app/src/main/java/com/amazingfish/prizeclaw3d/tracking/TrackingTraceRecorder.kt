@@ -116,7 +116,12 @@ object TrackingTraceCodec {
             obs.rightOuterCorner?.let { appendLm(sb, "ro", it) }
             obs.nasion?.let { appendLm(sb, "na", it) }
             obs.noseBridge?.let { appendLm(sb, "nb", it) }
+            obs.midBridge?.let { appendLm(sb, "mb", it) }
             obs.glabella?.let { appendLm(sb, "gl", it) }
+            obs.leftUpperLid?.let { appendLm(sb, "lu", it) }
+            obs.leftLowerLid?.let { appendLm(sb, "ll", it) }
+            obs.rightUpperLid?.let { appendLm(sb, "ru", it) }
+            obs.rightLowerLid?.let { appendLm(sb, "rl", it) }
             val mat = obs.faceTransformColumnMajor4x4
             if (mat != null && mat.size >= 16) {
                 sb.append(",\"m\":[")
@@ -169,7 +174,7 @@ object TrackingTraceCodec {
                         calibratedFromLensIntrinsic = (extractLong(line, "cal") ?: 0L) != 0L
                     )
                     meta = TraceMeta(
-                        version = extractString(line, "v") ?: "0.4.0",
+                        version = extractString(line, "v") ?: "0.5.0",
                         screenWidthMeters = extractDouble(line, "sw") ?: 0.068,
                         screenHeightMeters = extractDouble(line, "sh") ?: 0.150,
                         intrinsics = intr,
@@ -210,7 +215,12 @@ object TrackingTraceCodec {
                                 nasion = extractLandmark(line, "na"),
                                 noseBridge = extractLandmark(line, "nb"),
                                 glabella = extractLandmark(line, "gl"),
-                                faceTransformColumnMajor4x4 = extractFloatArray(line, "m", 16)
+                                faceTransformColumnMajor4x4 = extractFloatArray(line, "m", 16),
+                                midBridge = extractLandmark(line, "mb"),
+                                leftUpperLid = extractLandmark(line, "lu"),
+                                leftLowerLid = extractLandmark(line, "ll"),
+                                rightUpperLid = extractLandmark(line, "ru"),
+                                rightLowerLid = extractLandmark(line, "rl")
                             )
                         } else null
                     } else null
