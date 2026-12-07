@@ -26,6 +26,9 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
   - **无传输偏置时钟校准 & 双缓冲防撕裂**：`ClockDomainCalibrator` 基于同步成对硬件时间戳对齐 `CLOCK_BOOTTIME` / `CLOCK_MONOTONIC`，消除 15–25ms ISP 传输延迟偏置；`FrontCameraTracker` 改用双槽 Ping-Pong 图像缓冲与原子飞行门控，杜绝异步撕裂
   - **二阶临界阻尼稳像 & 2.0s Edge-Hold**：微死区各向异性恒速 Kalman、18ms 头部前瞻上限与零 Z 轴速度外推叠加陀螺仪前馈参考系下的二阶临界阻尼 `smoothDamp3D`（`HeadPoseFusion.kt`），兼顾跟手性与静态稳定性
   - **宽视角离轴透视 & 深化机台空间**：`KooimaProjection.computeForDioramaWindow()` 引入水平 `1.65x` / 垂直 `1.40x` 广角视差增益与 `62°` 平滑 `tanh` 软限幅（保持 $z=0$ 零视差严格锁死），配合 `ClawMachineScene.kt` 深化加宽舞台围壁，并通过 GitHub Actions（`.github/workflows/release-apk.yml`）自动构建并随 GitHub Release 分发 Debug APK
+- [x] **v0.5.1（`v0.5.1-steady-wide`：回退陀螺仪死区累积修复与 Gemini PR 审查落盘）**
+  - **非 OOSM 回退死区锚定修复**：在 `HeadPoseFusion.kt` 中保持死区内参考四元数锚定，使缓慢连续转动可跨帧累积触发前馈而不丢增量，同时保留 OOSM 分支常规刷新，并补充 `slowContinuousFallbackRotationAccumulatesAcrossDeadband` 回归单测（JVM 24/24 PASS）
+  - **仓库审查与自动发布闭环**：主干已落盘标准 `Gemini PR Review` 工作流与 `Release Android APK` 自动打包挂载链路
 
 ## 构建与验证
 
