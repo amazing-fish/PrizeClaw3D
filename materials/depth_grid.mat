@@ -1,0 +1,56 @@
+material {
+    name : DepthGrid,
+    shadingModel : lit,
+    parameters : [
+        { type : float3, name : baseColor },
+        { type : float3, name : majorLineColor },
+        { type : float3, name : minorLineColor },
+        { type : float,  name : majorSpacing },
+        { type : float,  name : minorSpacing },
+        { type : float,  name : boxDepth }
+    ],
+    requires : [
+        position
+    ]
+}
+
+fragment {
+    float gridFactor(vec3 p, vec3 n, float spacing, float lineWidth) {
+        // Project onto the two axes tangent to the surface normal
+        vec3 an = abs(n);
+        vec2 coord;
+        if (an.x > an.y && an.x > an.z) {
+            coord = p.yz;
+        } else if (an.y > an.z) {
+            coord = p.xz;
+        } else {
+            coord = p.xy;
+        }
+        vec2 scaled = coord / spacing;
+        vec2 grid = abs(fract(scaled - 0.5) - 0.5) / max(fwidth(scaled), vec2(1e-4));
+        float line = min(grid.x, grid.y);
+        return 1.0 - min(line / lineWidth, 1.0);
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+
+        vec3 wp = getWorldPosition();
+        vec3 wn = normalize(getWorldGeometricNormalVector());
+
+        float minorG = gridFactor(wp, wn, materialParams.minorSpacing, 1.0);
+        float majorG = gridFactor(wp, wn, materialParams.majorSpacing, 1.6);
+
+        vec3 col = mix(materialParams.baseColor, materialParams.minorLineColor, minorG * 0.45);
+        col = mix(col, materialParams.majorLineColor, majorG * 0.85);
+
+        // Subtle warm depth AO toward the back of the virtual box (z = -boxDepth)
+        float depthFrac = clamp(-wp.z / max(materialParams.boxDepth, 0.001), 0.0, 1.0);
+        float ao = mix(1.0, 0.62, depthFrac * depthFrac);
+
+        material.baseColor.rgb = col;
+        material.roughness = 0.86;
+        material.metallic = 0.0;
+        material.ambientOcclusion = ao;
+    }
+}

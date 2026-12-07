@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black">
+
+    <!-- Edge-to-edge physical screen surface: z=0 virtual bezel aligns flush to these edges -->
+    <SurfaceView
+        android:id="@+id/filamentSurfaceView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Toggleable Optical Verification Telemetry HUD -->
+    <LinearLayout
+        android:id="@+id/telemetryHudCard"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="42dp"
+        android:background="#AA1B1816"
+        android:orientation="vertical"
+        android:padding="10dp">
+
+        <TextView
+            android:id="@+id/hudTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="PRIZECLAW3D // PHASE 1 OPTICAL GRAYBOX"
+            android:textColor="#F6E9D7"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/hudTelemetryText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="2dp"
+            android:text="Initializing off-axis projection..."
+            android:textColor="#EDE2D4"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <!-- Bottom verification controls -->
+    <LinearLayout
+        android:id="@+id/bottomControls"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="20dp"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp">
+
+        <Button
+            android:id="@+id/btnResetJitter"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginEnd="8dp"
+            android:backgroundTint="#CC3A332E"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:text="@string/btn_reset_jitter"
+            android:textAllCaps="false"
+            android:textColor="#F6E9D7"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnToggleSim"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginEnd="8dp"
+            android:backgroundTint="#CC3A332E"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:text="@string/btn_touch_sim"
+            android:textAllCaps="false"
+            android:textColor="#F6E9D7"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnToggleHud"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:backgroundTint="#CC3A332E"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:text="@string/hud_toggle_hide"
+            android:textAllCaps="false"
+            android:textColor="#F6E9D7"
+            android:textSize="11sp" />
+    </LinearLayout>
+</FrameLayout>

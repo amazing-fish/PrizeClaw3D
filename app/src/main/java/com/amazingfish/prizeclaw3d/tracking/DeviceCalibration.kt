@@ -1,0 +1,298 @@
+package com.amazingfish.prizeclaw3d.tracking
+
+import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.os.Build
+import android.util.DisplayMetrics
+import com.amazingfish.prizeclaw3d.math.Vec3
+import kotlin.math.abs
+
+/**
+ * Physical display dimensions in SI meters for zero-parallax window calibration.
+ */
+data class ScreenPhysicalSpec(
+    val widthPx: Int,
+    val heightPx: Int,
+    val xdpi: Float,
+    val ydpi: Float,
+    val widthMeters: Double,
+    val heightMeters: Double,
+    val usedFallbackDpi: Boolean
+)
+
+/**
+ * Pinhole camera intrinsics expressed in the UPRIGHT portrait analysis image pixel frame.
+ */
+data class CameraIntrinsics(
+    val fx: Float,
+    val fy: Float,
+    val cx: Float,
+    val cy: Float,
+    val imageWidthPx: Int,
+    val imageHeightPx: Int,
+    val calibratedFromLensIntrinsic: Boolean
+)
+
+/**
+ * Pure calibration math helpers (Android-framework free for deterministic JVM unit testing).
+ */
+object DeviceCalibrationMath {
+    private const val METERS_PER_INCH = 0.0254
+
+    /**
+     * Converts pixel dimensions and DPI into physical screen meters, guarding against
+     * broken OEM xdpi/ydpi metadata that deviates wildly from densityDpi.
+     */
+    fun computeScreenPhysicalSpec(
+        widthPx: Int,
+        heightPx: Int,
+        rawXdpi: Float,
+        rawYdpi: Float,
+        densityDpi: Int,
+        overrideWidthMm: Float? = null
+    ): ScreenPhysicalSpec {
+        require(widthPx > 0 && heightPx > 0) { "Screen pixel size must be positive" }
+
+        if (overrideWidthMm != null && overrideWidthMm > 20f && overrideWidthMm < 400f) {
+            val wM = overrideWidthMm / 1000.0
+            val hM = wM * (heightPx.toDouble() / widthPx.toDouble())
+            val effDpi = (widthPx / (wM / METERS_PER_INCH)).toFloat()
+            return ScreenPhysicalSpec(
+                widthPx = widthPx,
+                heightPx = heightPx,
+                xdpi = effDpi,
+                ydpi = effDpi,
+                widthMeters = wM,
+                heightMeters = hM,
+                usedFallbackDpi = false
+            )
+        }
+
+        val fallbackDpi = densityDpi.coerceIn(120, 800).toFloat()
+        val xValid = rawXdpi in 100f..1000f && abs(rawXdpi - fallbackDpi) / fallbackDpi <= 0.35f
+        val yValid = rawYdpi in 100f..1000f && abs(rawYdpi - fallbackDpi) / fallbackDpi <= 0.35f
+        val xdpi = if (xValid) rawXdpi else fallbackDpi
+        val ydpi = if (yValid) rawYdpi else fallbackDpi
+
+        val widthMeters = (widthPx.toDouble() / xdpi.toDouble()) * METERS_PER_INCH
+        val heightMeters = (heightPx.toDouble() / ydpi.toDouble()) * METERS_PER_INCH
+
+        return ScreenPhysicalSpec(
+            widthPx = widthPx,
+            heightPx = heightPx,
+            xdpi = xdpi,
+            ydpi = ydpi,
+            widthMeters = widthMeters,
+            heightMeters = heightMeters,
+            usedFallbackDpi = !(xValid && yValid)
+        )
+    }
+
+    /**
+     * Maps sensor active-array intrinsics through Camera2 center-crop, downscale to the
+     * sensor-native buffer size (bufferWidthPx x bufferHeightPx), and clockwise rotation
+     * (rotationDegrees: 0, 90, 180, 270) into the upright portrait analysis image frame.
+     */
+    fun mapSensorIntrinsicsToAnalysisImage(
+        activeArrayWidth: Int,
+        activeArrayHeight: Int,
+        lensIntrinsic5: FloatArray?,
+        focalLengthMm: Float,
+        sensorWidthMm: Float,
+        sensorHeightMm: Float,
+        bufferWidthPx: Int,
+        bufferHeightPx: Int,
+        rotationDegrees: Int
+    ): CameraIntrinsics {
+        require(activeArrayWidth > 0 && activeArrayHeight > 0)
+        require(bufferWidthPx > 0 && bufferHeightPx > 0)
+
+        val useCalibrated = lensIntrinsic5 != null &&
+            lensIntrinsic5.size >= 4 &&
+            lensIntrinsic5[0] > 10f &&
+            lensIntrinsic5[1] > 10f
+
+        val fxSensor: Float
+        val fySensor: Float
+        val cxSensor: Float
+        val cySensor: Float
+
+        if (useCalibrated) {
+            val k = lensIntrinsic5!!
+            fxSensor = k[0]
+            fySensor = k[1]
+            cxSensor = k[2]
+            cySensor = k[3]
+        } else {
+            val safeSw = sensorWidthMm.coerceAtLeast(0.5f)
+            val safeSh = sensorHeightMm.coerceAtLeast(0.5f)
+            val safeFocal = focalLengthMm.coerceAtLeast(0.5f)
+            fxSensor = safeFocal * (activeArrayWidth.toFloat() / safeSw)
+            fySensor = safeFocal * (activeArrayHeight.toFloat() / safeSh)
+            cxSensor = activeArrayWidth * 0.5f
+            cySensor = activeArrayHeight * 0.5f
+        }
+
+        // Camera2 center-crops the active array to match the stream aspect ratio before scaling.
+        val activeAspect = activeArrayWidth.toFloat() / activeArrayHeight.toFloat()
+        val bufAspect = bufferWidthPx.toFloat() / bufferHeightPx.toFloat()
+
+        val croppedW: Float
+        val croppedH: Float
+        val offsetX: Float
+        val offsetY: Float
+        if (activeAspect > bufAspect) {
+            croppedH = activeArrayHeight.toFloat()
+            croppedW = croppedH * bufAspect
+            offsetX = (activeArrayWidth - croppedW) * 0.5f
+            offsetY = 0f
+        } else {
+            croppedW = activeArrayWidth.toFloat()
+            croppedH = croppedW / bufAspect
+            offsetX = 0f
+            offsetY = (activeArrayHeight - croppedH) * 0.5f
+        }
+
+        val scaleX = bufferWidthPx.toFloat() / croppedW
+        val scaleY = bufferHeightPx.toFloat() / croppedH
+
+        val fxBuf = fxSensor * scaleX
+        val fyBuf = fySensor * scaleY
+        val cxBuf = (cxSensor - offsetX) * scaleX
+        val cyBuf = (cySensor - offsetY) * scaleY
+
+        // Apply clockwise image rotationDegrees into the upright analysis bitmap coordinates.
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        return when (normRot) {
+            90 -> CameraIntrinsics(
+                fx = fyBuf,
+                fy = fxBuf,
+                cx = bufferHeightPx - cyBuf,
+                cy = cxBuf,
+                imageWidthPx = bufferHeightPx,
+                imageHeightPx = bufferWidthPx,
+                calibratedFromLensIntrinsic = useCalibrated
+            )
+            180 -> CameraIntrinsics(
+                fx = fxBuf,
+                fy = fyBuf,
+                cx = bufferWidthPx - cxBuf,
+                cy = bufferHeightPx - cyBuf,
+                imageWidthPx = bufferWidthPx,
+                imageHeightPx = bufferHeightPx,
+                calibratedFromLensIntrinsic = useCalibrated
+            )
+            270 -> CameraIntrinsics(
+                fx = fyBuf,
+                fy = fxBuf,
+                cx = cyBuf,
+                cy = bufferWidthPx - cxBuf,
+                imageWidthPx = bufferHeightPx,
+                imageHeightPx = bufferWidthPx,
+                calibratedFromLensIntrinsic = useCalibrated
+            )
+            else -> CameraIntrinsics(
+                fx = fxBuf,
+                fy = fyBuf,
+                cx = cxBuf,
+                cy = cyBuf,
+                imageWidthPx = bufferWidthPx,
+                imageHeightPx = bufferHeightPx,
+                calibratedFromLensIntrinsic = useCalibrated
+            )
+        }
+    }
+
+    /**
+     * Default physical offset of a portrait smartphone front camera relative to screen center.
+     * Punch-hole / notch cameras sit near the top bezel (~46.5% of screen height above center).
+     */
+    fun defaultFrontCameraOffsetMeters(screenHeightMeters: Double): Vec3 {
+        return Vec3(0f, (screenHeightMeters * 0.465).toFloat(), 0f)
+    }
+}
+
+/**
+ * Android Camera2 & DisplayMetrics calibration reader.
+ */
+object AndroidDeviceCalibration {
+
+    data class FrontCameraHardwareProfile(
+        val cameraId: String,
+        val activeArrayWidth: Int,
+        val activeArrayHeight: Int,
+        val lensIntrinsic5: FloatArray?,
+        val focalLengthMm: Float,
+        val sensorWidthMm: Float,
+        val sensorHeightMm: Float,
+        val cameraOffsetFromScreenCenterMeters: Vec3
+    )
+
+    fun readScreenSpec(
+        context: Context,
+        surfaceWidthPx: Int,
+        surfaceHeightPx: Int,
+        overrideWidthMm: Float? = null
+    ): ScreenPhysicalSpec {
+        val dm: DisplayMetrics = context.resources.displayMetrics
+        val wPx = if (surfaceWidthPx > 0) surfaceWidthPx else dm.widthPixels
+        val hPx = if (surfaceHeightPx > 0) surfaceHeightPx else dm.heightPixels
+        return DeviceCalibrationMath.computeScreenPhysicalSpec(
+            widthPx = wPx,
+            heightPx = hPx,
+            rawXdpi = dm.xdpi,
+            rawYdpi = dm.ydpi,
+            densityDpi = dm.densityDpi,
+            overrideWidthMm = overrideWidthMm
+        )
+    }
+
+    fun readFrontCameraProfile(
+        context: Context,
+        screenSpec: ScreenPhysicalSpec
+    ): FrontCameraHardwareProfile? {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
+        val frontId = manager.cameraIdList.firstOrNull { id ->
+            val chars = manager.getCameraCharacteristics(id)
+            chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+        } ?: return null
+
+        val chars = manager.getCameraCharacteristics(frontId)
+        val activeRect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        val activeW = activeRect?.width() ?: 1920
+        val activeH = activeRect?.height() ?: 1440
+        val lensIntrinsic = chars.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
+        val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+        val focalMm = focalLengths?.firstOrNull() ?: 2.8f
+        val sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val sensorW = sensorSize?.width ?: 4.0f
+        val sensorH = sensorSize?.height ?: 3.0f
+
+        var camOffset = DeviceCalibrationMath.defaultFrontCameraOffsetMeters(screenSpec.heightMeters)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val poseTrans = chars.get(CameraCharacteristics.LENS_POSE_TRANSLATION)
+            // Only accept LENS_POSE_TRANSLATION if non-zero and physically plausible (< 20cm).
+            if (poseTrans != null && poseTrans.size >= 3) {
+                val tx = poseTrans[0]
+                val ty = poseTrans[1]
+                val tz = poseTrans[2]
+                val normSq = tx * tx + ty * ty + tz * tz
+                if (normSq > 1e-5f && normSq < 0.04f) {
+                    camOffset = Vec3(tx, ty, tz)
+                }
+            }
+        }
+
+        return FrontCameraHardwareProfile(
+            cameraId = frontId,
+            activeArrayWidth = activeW,
+            activeArrayHeight = activeH,
+            lensIntrinsic5 = lensIntrinsic,
+            focalLengthMm = focalMm,
+            sensorWidthMm = sensorW,
+            sensorHeightMm = sensorH,
+            cameraOffsetFromScreenCenterMeters = camOffset
+        )
+    }
+}
