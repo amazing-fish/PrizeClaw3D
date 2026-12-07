@@ -196,18 +196,20 @@ class ClawMachineScene(
         // Warm miniature oak/terracotta tabletop platform supporting the claw machine
         val tableMi = createCabinetMat(0.84f, 0.77f, 0.70f, roughness = 0.74f, ao = 0.18f)
         val tableMatRimMi = createCabinetMat(0.75f, 0.67f, 0.60f, roughness = 0.78f, ao = 0.24f)
+        // Tabletop spans z = -1.65 .. -0.03 so nothing crosses the z = 0 window plane
+        // (anything in front of z = 0 would be cut by the physical screen frame).
         addStaticRenderable(
-            MeshBuilder.createBox(engine, 2.20f, 0.05f, 1.75f),
+            MeshBuilder.createBox(engine, 2.20f, 0.05f, 1.62f),
             tableMi,
-            translationMatrix(0f, tableY - 0.025f, -0.78f),
+            translationMatrix(0f, tableY - 0.025f, -0.84f),
             castShadows = false,
             receiveShadows = true
         )
-        // Subtle front tabletop trim edge
+        // Subtle front tabletop trim edge, kept strictly behind z = 0 (spans z = -0.035 .. -0.01)
         addStaticRenderable(
             MeshBuilder.createBox(engine, 2.20f, 0.052f, 0.025f),
             tableMatRimMi,
-            translationMatrix(0f, tableY - 0.025f, 0.095f),
+            translationMatrix(0f, tableY - 0.025f, -0.0225f),
             castShadows = false,
             receiveShadows = true
         )

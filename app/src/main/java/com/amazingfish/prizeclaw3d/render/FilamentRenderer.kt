@@ -7,6 +7,7 @@ import android.view.Surface
 import android.view.SurfaceView
 import com.amazingfish.prizeclaw3d.haptics.ClawHaptics
 import com.amazingfish.prizeclaw3d.math.KooimaProjection
+import com.amazingfish.prizeclaw3d.math.ProjectionMode
 import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.physics.SpringBoneSolver
 import com.amazingfish.prizeclaw3d.tracking.AndroidDeviceCalibration
@@ -92,6 +93,10 @@ class FilamentRenderer(
 
     @Volatile
     private var overrideScreenWidthMm: Float? = null
+
+    /** Optical projection style; written from the UI thread, read every frame. */
+    @Volatile
+    var projectionMode: ProjectionMode = ProjectionMode.DEFAULT
 
     fun init() {
         engine = Engine.create()
@@ -240,18 +245,14 @@ class FilamentRenderer(
         // 2. Sample 1-Euro + gyro-predicted physical 3D eye coordinate (meters, screen center).
         val fused = trackerController.sampleEyeForRender(nowNanos)
 
-        // 3. Compute exact Robert Kooima off-axis projection calibrated for smartphone diorama window
-        // (eliminates 8.6-deg telephoto oblique shear while maintaining mathematically exact z=0 lock!).
-        val matrices = KooimaProjection.computeForDioramaWindow(
+        // 3. Compute exact Robert Kooima off-axis projection for the selected optical style.
+        // PHYSICAL_WINDOW (default): virtual eye = physical eye * aperture scale (orthoscopic, Issue #7).
+        // DIORAMA_LEGACY: v0.5.1 amplified diorama eye, kept for on-device A/B. Both lock z = 0 exactly.
+        val matrices = KooimaProjection.computeForMode(
+            mode = projectionMode,
             physicalScreenWidthMeters = screenSpec.widthMeters,
             physicalScreenHeightMeters = screenSpec.heightMeters,
-            eyePhysicalMeters = fused.eyeScreenMeters,
-            windowDepthRatio = 1.78,
-            parallaxAngleGain = 1.65,
-            parallaxAngleGainY = 1.40,
-            maxVirtualAngleDeg = 62.0,
-            nearVirtual = 0.05,
-            farVirtual = 25.0
+            eyePhysicalMeters = fused.eyeScreenMeters
         )
 
         // 4. Apply exact asymmetric frustum + screen-aligned camera model matrix (NO LookAt!).
