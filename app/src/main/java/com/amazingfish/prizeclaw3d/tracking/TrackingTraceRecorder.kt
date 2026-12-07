@@ -508,7 +508,7 @@ object TrackingTraceReplayer {
         renderTimestampsNanos: List<Long>? = null
     ): ReplayOutput {
         val meta = requireNotNull(trace.meta) { "Trace must include a meta header" }
-        val rawGyro = RawGyroRingBuffer(capacity = 1024)
+        val rawGyro = RawGyroRingBuffer(capacity = RawGyroRingBuffer.DEFAULT_CAPACITY)
         val calibrator = UserFaceCalibrator()
         val fusion = HeadPoseFusion(rawGyroBuffer = rawGyro)
 

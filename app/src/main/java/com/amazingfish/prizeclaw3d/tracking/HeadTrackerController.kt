@@ -20,7 +20,7 @@ import java.io.File
  */
 class HeadTrackerController(
     context: Context,
-    val rawGyroBuffer: RawGyroRingBuffer = RawGyroRingBuffer(capacity = 512),
+    val rawGyroBuffer: RawGyroRingBuffer = RawGyroRingBuffer(capacity = RawGyroRingBuffer.DEFAULT_CAPACITY),
     val fusion: HeadPoseFusion = HeadPoseFusion(rawGyroBuffer = rawGyroBuffer),
     val telemetry: OpticalTelemetry = OpticalTelemetry(),
     val traceRecorder: TrackingTraceRecorder = TrackingTraceRecorder(durationSeconds = 15.0f)

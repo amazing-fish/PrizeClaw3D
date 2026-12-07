@@ -49,3 +49,9 @@ gradle testDebugUnitTest assembleDebug
 ```
 
 真机光学与物理验收手册见 [docs/OPTICAL_ACCEPTANCE_GUIDE.md](docs/OPTICAL_ACCEPTANCE_GUIDE.md) 与 [docs/TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md)。
+
+## 安装与升级（固定签名）
+
+- GitHub Releases 中的 APK 自 v0.5.2 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`），后续版本可直接覆盖安装升级。
+- v0.5.1 及更早版本由 CI 临时密钥签名，**从这些版本升级到 v0.5.2 时需先卸载一次**，之后不再需要。
+- 发布流水线从仓库 Secrets（`APK_SIGNING_KEYSTORE_B64` / `APK_SIGNING_STORE_PASSWORD` / `APK_SIGNING_KEY_ALIAS` / `APK_SIGNING_KEY_PASSWORD`）解码签名密钥，缺失时直接失败，并在发布前用 `apksigner` 校验证书指纹；本地构建未设置 `PRIZECLAW_KEYSTORE_*` 环境变量时仍使用本机默认 debug 密钥。

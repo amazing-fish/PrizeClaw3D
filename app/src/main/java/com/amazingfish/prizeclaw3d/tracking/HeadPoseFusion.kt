@@ -245,6 +245,8 @@ class HeadPoseFusion(
     private val tremorDeadbandRad = Math.toRadians(0.07).toFloat()
     private val maxTrackingGyroDeltaRad = Math.toRadians(35.0).toFloat()
     private val maxEdgeHoldGyroDeltaRad = Math.toRadians(52.0).toFloat()
+    // Minimum fraction of the exposure→render window that buffered raw gyro must cover.
+    private val minRawGyroCoverage = 0.85f
 
     private var manualOverrideEye: Vec3? = null
 
@@ -502,7 +504,11 @@ class HeadPoseFusion(
             val rawGyro = rawGyroBuffer
             val deltaResult = if (rawGyro != null && rawGyro.hasSamples()) {
                 val res = rawGyro.integrateDeltaQuat(lastCameraExpNanos, renderTimestampNanos)
-                if (res.intervalsIntegrated > 0) {
+                // A truncated history (coverage < threshold) would silently under-rotate the eye
+                // and snap back once the camera reacquires; prefer the absolute game-rotation
+                // delta in that case and only accept partial raw coverage as a last resort.
+                val coverageOk = res.coverageRatio >= minRawGyroCoverage || latestDeviceQuat == null
+                if (res.intervalsIntegrated > 0 && coverageOk) {
                     oosmGyroActive = true
                     res.deltaQuat to res.angleRad
                 } else {

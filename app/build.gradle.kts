@@ -34,6 +34,23 @@ android {
         }
     }
 
+    // Stable APK signing (Issue #6): CI release builds inject a persistent keystore via env so
+    // every published APK carries the same certificate and upgrades install in place. Local
+    // builds without these variables keep the default per-machine Android debug key.
+    val stableKeystorePath = System.getenv("PRIZECLAW_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (stableKeystorePath != null) {
+            create("stable") {
+                storeFile = file(stableKeystorePath)
+                storePassword = System.getenv("PRIZECLAW_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PRIZECLAW_KEY_ALIAS")
+                keyPassword = System.getenv("PRIZECLAW_KEY_PASSWORD")
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -44,6 +61,9 @@ android {
         }
         debug {
             isDebuggable = true
+            if (stableKeystorePath != null) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
         }
     }
 
