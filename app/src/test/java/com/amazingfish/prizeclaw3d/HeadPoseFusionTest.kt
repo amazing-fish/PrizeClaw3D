@@ -87,7 +87,7 @@ class HeadPoseFusionTest {
     }
 
     @Test
-    fun occlusionHoldsEdgeFor1Point5SecondsThenDegradesSmoothlyAndReacquiresWithoutJump() {
+    fun occlusionHoldsEdgeFor2SecondsThenDegradesSmoothlyAndReacquiresWithoutJump() {
         val fusion = HeadPoseFusion()
         var tNs = 5_000_000_000L
         val dtRenderNs = 16_666_667L
@@ -102,10 +102,10 @@ class HeadPoseFusionTest {
             tNs += dtRenderNs
         }
 
-        // Phase A: First 1.4 seconds of complete face loss -> MUST stay parked in EDGE_HOLD (no center snap-back!).
+        // Phase A: First 1.9 seconds of complete face loss -> MUST stay parked in EDGE_HOLD (no center snap-back!).
         var prev = fusion.sampleForRender(tNs, Quat.IDENTITY).eyeScreenMeters
         var maxStepMm = 0f
-        for (i in 0 until 84) { // 1.4s
+        for (i in 0 until 114) { // 1.9s < 2.0s edgeHoldSeconds
             tNs += dtRenderNs
             if (i % 2 == 0) fusion.onFaceLost(tNs)
             val cur = fusion.sampleForRender(tNs, Quat.IDENTITY)
@@ -114,12 +114,12 @@ class HeadPoseFusionTest {
             prev = cur.eyeScreenMeters
         }
         assertTrue(
-            "During 1.5s Edge-Hold, eye must stay parked near side profile (x=${prev.x}m), not snap to center",
+            "During 2.0s Edge-Hold, eye must stay parked near side profile (x=${prev.x}m), not snap to center",
             prev.x > 0.16f
         )
 
-        // Phase B: Continued complete face loss beyond 1.5s (next 4.5s) -> gently converges to default.
-        for (i in 0 until 270) {
+        // Phase B: Continued complete face loss beyond 2.0s (next 5.0s) -> gently converges to default.
+        for (i in 0 until 300) {
             tNs += dtRenderNs
             if (i % 2 == 0) fusion.onFaceLost(tNs)
             val cur = fusion.sampleForRender(tNs, Quat.IDENTITY)

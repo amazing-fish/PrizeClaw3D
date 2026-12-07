@@ -181,12 +181,12 @@ class ClawMachineScene(
             setParameter("minorLineColor", Colors.RgbType.SRGB, 0.89f, 0.85f, 0.80f)
             setParameter("majorSpacing", 0.30f)
             setParameter("minorSpacing", 0.15f)
-            setParameter("boxDepth", 1.75f)
+            setParameter("boxDepth", 2.05f)
         }
         materialInstances.add(studioRoomMi)
-        // Wide studio diorama shell so peeking ±35° never sees outside the room
+        // Extra-wide studio diorama shell so wide-angle peeking up to ±62° stays cleanly framed inside
         addStaticRenderable(
-            MeshBuilder.createInteriorTunnelBox(engine, virtualWidth * 1.95f, virtualHeight * 1.35f, 1.70f),
+            MeshBuilder.createInteriorTunnelBox(engine, virtualWidth * 2.55f, virtualHeight * 1.65f, 2.05f),
             studioRoomMi,
             identityMatrix(),
             castShadows = false,
@@ -197,17 +197,17 @@ class ClawMachineScene(
         val tableMi = createCabinetMat(0.84f, 0.77f, 0.70f, roughness = 0.74f, ao = 0.18f)
         val tableMatRimMi = createCabinetMat(0.75f, 0.67f, 0.60f, roughness = 0.78f, ao = 0.24f)
         addStaticRenderable(
-            MeshBuilder.createBox(engine, 1.65f, 0.05f, 1.35f),
+            MeshBuilder.createBox(engine, 2.20f, 0.05f, 1.75f),
             tableMi,
-            translationMatrix(0f, tableY - 0.025f, -0.60f),
+            translationMatrix(0f, tableY - 0.025f, -0.78f),
             castShadows = false,
             receiveShadows = true
         )
         // Subtle front tabletop trim edge
         addStaticRenderable(
-            MeshBuilder.createBox(engine, 1.65f, 0.052f, 0.025f),
+            MeshBuilder.createBox(engine, 2.20f, 0.052f, 0.025f),
             tableMatRimMi,
-            translationMatrix(0f, tableY - 0.025f, 0.06f),
+            translationMatrix(0f, tableY - 0.025f, 0.095f),
             castShadows = false,
             receiveShadows = true
         )

@@ -127,9 +127,14 @@ class HeadTrackerController(
 
     override fun onSensorChanged(event: SensorEvent) {
         val arrivalBootNanos = SystemClock.elapsedRealtimeNanos()
+        val arrivalMonoNanos = System.nanoTime()
         when (event.sensor.type) {
             Sensor.TYPE_GYROSCOPE -> {
-                val bootNanos = rawGyroClockCalibrator.toBootTimeNanos(event.timestamp, arrivalBootNanos)
+                val bootNanos = rawGyroClockCalibrator.mapHardwareTimestampToBootNanos(
+                    hwTimestampNanos = event.timestamp,
+                    arrivalBootNanos = arrivalBootNanos,
+                    arrivalMonoNanos = arrivalMonoNanos
+                )
                 val wx = event.values[0]
                 val wy = event.values[1]
                 val wz = event.values[2]
@@ -146,7 +151,11 @@ class HeadTrackerController(
                     z = tmpQuatWxyz[3],
                     w = tmpQuatWxyz[0]
                 )
-                val bootNanos = rotVecClockCalibrator.toBootTimeNanos(event.timestamp, arrivalBootNanos)
+                val bootNanos = rotVecClockCalibrator.mapHardwareTimestampToBootNanos(
+                    hwTimestampNanos = event.timestamp,
+                    arrivalBootNanos = arrivalBootNanos,
+                    arrivalMonoNanos = arrivalMonoNanos
+                )
                 gyroBuffer.push(bootNanos, q)
             }
         }

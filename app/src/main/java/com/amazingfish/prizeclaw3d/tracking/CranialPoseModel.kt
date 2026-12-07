@@ -21,14 +21,14 @@ enum class EyeTrackingMode {
 }
 
 /**
- * Compact cranial + iris landmark bundle extracted from MediaPipe Face Landmarker (478 pts).
+ * Compact cranial + iris + eyelid landmark bundle extracted from MediaPipe Face Landmarker (478 pts).
  * Pure Kotlin (no Android/MediaPipe dependency) so real-device traces can be replayed
  * deterministically inside JVM unit tests.
  *
  * Canonical MediaPipe indices:
- *  - Left eye group  (group A): iris #468 (#469..#472), outer #33, inner #133
- *  - Right eye group (group B): iris #473 (#474..#477), inner #362, outer #263
- *  - Rigid cranial anchors: nasion #168, nose bridge #6, glabella #151
+ *  - Left eye group  (group A): iris #468 (#469..#472), outer #33, inner #133, lids #159/#145
+ *  - Right eye group (group B): iris #473 (#474..#477), inner #362, outer #263, lids #386/#374
+ *  - Rigid cranial anchors: nasion #168, nose bridge #6, mid-bridge #197, glabella #151
  */
 data class FaceObservation(
     val leftIris: Landmark2D,
@@ -42,7 +42,12 @@ data class FaceObservation(
     val nasion: Landmark2D? = null,
     val noseBridge: Landmark2D? = null,
     val glabella: Landmark2D? = null,
-    val faceTransformColumnMajor4x4: FloatArray? = null
+    val faceTransformColumnMajor4x4: FloatArray? = null,
+    val midBridge: Landmark2D? = null,
+    val leftUpperLid: Landmark2D? = null,
+    val leftLowerLid: Landmark2D? = null,
+    val rightUpperLid: Landmark2D? = null,
+    val rightLowerLid: Landmark2D? = null
 ) {
     companion object {
         const val LM_LEFT_OUTER_CORNER = 33
@@ -52,24 +57,26 @@ data class FaceObservation(
         const val LM_NASION = 168
         const val LM_NOSE_BRIDGE = 6
         const val LM_GLABELLA = 151
+        const val LM_MID_BRIDGE = 197
+        const val LM_LEFT_UPPER_LID = 159
+        const val LM_LEFT_LOWER_LID = 145
+        const val LM_RIGHT_UPPER_LID = 386
+        const val LM_RIGHT_LOWER_LID = 374
     }
 }
 
 /**
  * Online user-specific anatomical calibrator.
  *
- * During frontal viewing (`|yaw| < 12 deg` and `|pitch| < 12 deg`), measures and smoothly
+ * During frontal viewing (`|yaw| < 12 deg`, `|pitch| < 12 deg`, eyes open), measures and smoothly
  * converges each user's:
  *  1. Physical iris diameter (compensating individual anatomy + MediaPipe contour bias),
  *  2. Baseline left/right eye-socket widths (for detecting side-profile aperture collapse),
- *  3. Rigid 3D cranial anchor coordinates (`#33, #133, #362, #263, #168, #6, #151`) in
- *     face-local metric coordinates relative to the 3D inter-ocular midpoint.
+ *  3. Rigid 3D cranial anchor coordinates (`#33, #133, #362, #263, #168, #6, #197, #151`) in
+ *     face-local metric coordinates relative to the 3D bony eye-corner midpoint.
  *
- * Coordinate convention of face-local anchors `(px, py, pz)` in meters:
- *  - Origin: midpoint between iris A (`#468`) and iris B (`#473`)
- *  - `+X`: along `irisA -> irisB` (so `irisA = (-IPD/2, 0, 0)`, `irisB = (+IPD/2, 0, 0)`)
- *  - `+Y`: cranial up (toward forehead / glabella)
- *  - `+Z`: forward out of the face toward the camera (nose bridge has positive `pz`)
+ * Also maintains an EMA-smoothed orthonormal face basis `(sX, sY, sFwd)` so noisy single-frame
+ * MediaPipe rotation jitter does not whip cranial lever arms or single-eye weights.
  */
 class UserFaceCalibrator(
     val ipdMeters: Float = EyePositionSolver.DEFAULT_IPD_METERS
@@ -97,6 +104,8 @@ class UserFaceCalibrator(
         private set
     var noseBridgeAnchor: Vec3 = Vec3(0.0f, -0.013f, 0.015f)
         private set
+    var midBridgeAnchor: Vec3 = Vec3(0.0f, -0.005f, 0.012f)
+        private set
     var glabellaAnchor: Vec3 = Vec3(0.0f, 0.028f, 0.006f)
         private set
 
@@ -112,6 +121,11 @@ class UserFaceCalibrator(
         private set
     private var faceAxisSignLocked: Boolean = false
 
+    // Smoothed orthonormal face basis across camera frames to suppress rotation jitter.
+    private var smoothedSx: Vec3 = Vec3.UNIT_X
+    private var smoothedSy: Vec3 = Vec3.UNIT_Y
+    private var hasSmoothedBasis: Boolean = false
+
     fun isCalibrated(): Boolean = frontalSampleCount >= 8
 
     fun reset() {
@@ -124,20 +138,71 @@ class UserFaceCalibrator(
         rightOuterAnchor = Vec3(+halfIpd + 0.0145f, 0.000f, -0.007f)
         nasionAnchor = Vec3(0.0f, 0.004f, 0.008f)
         noseBridgeAnchor = Vec3(0.0f, -0.013f, 0.015f)
+        midBridgeAnchor = Vec3(0.0f, -0.005f, 0.012f)
         glabellaAnchor = Vec3(0.0f, 0.028f, 0.006f)
         frontalSampleCount = 0
         faceAxisSign = 1f
         faceAxisSignLocked = false
+        smoothedSx = Vec3.UNIT_X
+        smoothedSy = Vec3.UNIT_Y
+        hasSmoothedBasis = false
     }
 
     internal fun lockFaceAxisSignIfFrontal(rawSxX: Float, rawSxZ: Float, obsDeltaRayX: Float) {
         if (faceAxisSignLocked) return
-        // Only lock when face is reasonably frontal (|sin(yaw)| < 0.30 -> |yaw| < 17 deg)
-        // and the two irises are clearly separated (> 0.04 rad).
         if (abs(rawSxZ) < 0.30f && abs(rawSxX) > 0.70f && abs(obsDeltaRayX) > 0.04f) {
             faceAxisSign = if (rawSxX * obsDeltaRayX >= 0f) 1f else -1f
             faceAxisSignLocked = true
         }
+    }
+
+    /**
+     * Smooths the extracted [FaceBasisInScreen] rotation via vector EMA + Gram-Schmidt
+     * re-orthonormalization to attenuate single-frame MediaPipe matrix jitter before
+     * projecting rigid cranial lever arms or evaluating far-eye yaw attenuation.
+     */
+    internal fun smoothBasis(
+        rawBasis: FaceBasisInScreen,
+        stillAlpha: Float = 0.35f,
+        movingAlpha: Float = 0.92f
+    ): FaceBasisInScreen {
+        if (!rawBasis.fromFaceMatrix) return rawBasis
+        if (!hasSmoothedBasis) {
+            smoothedSx = rawBasis.sX
+            smoothedSy = rawBasis.sY
+            hasSmoothedBasis = true
+            return rawBasis
+        }
+
+        val chord = maxOf(
+            (rawBasis.sX - smoothedSx).length(),
+            (rawBasis.sY - smoothedSy).length()
+        )
+        val deltaDeg = Math.toDegrees(chord.toDouble()).toFloat()
+        val u = ((deltaDeg - 0.30f) / 0.80f).coerceIn(0f, 1f)
+        val s = u * u * (3f - 2f * u)
+        val alpha = stillAlpha + (movingAlpha - stillAlpha) * s
+
+        val sx = Vec3.lerp(smoothedSx, rawBasis.sX, alpha).normalized()
+        val syRaw = Vec3.lerp(smoothedSy, rawBasis.sY, alpha)
+        val syOrtho = (syRaw - sx * syRaw.dot(sx))
+        val sy = if (syOrtho.lengthSquared() > 1e-6f) syOrtho.normalized() else rawBasis.sY
+        var sfwd = sx.cross(sy).normalized()
+        if (sfwd.z > 0f) sfwd = -sfwd
+
+        smoothedSx = sx
+        smoothedSy = sy
+
+        val yawRad = asin(sx.z.coerceIn(-0.98f, 0.98f))
+        val pitchRad = asin(sy.z.coerceIn(-0.98f, 0.98f))
+        return FaceBasisInScreen(
+            sX = sx,
+            sY = sy,
+            sFwd = sfwd,
+            yawDeg = Math.toDegrees(yawRad.toDouble()).toFloat(),
+            pitchDeg = Math.toDegrees(pitchRad.toDouble()).toFloat(),
+            fromFaceMatrix = true
+        )
     }
 
     /**
@@ -171,11 +236,13 @@ class UserFaceCalibrator(
             irisDiameterMeters = lerpClamp(irisDiameterMeters, meanDiam, alpha, 0.0102f, 0.0134f)
         }
 
-        // Helper: project a 2D frontal landmark onto the face plane at known anatomical protrusion `pz`.
+        // Helper: project a 2D frontal landmark onto the tilted face plane `(P - eyeMidCam) · sFwd = pzFixed`.
         fun projectLandmarkToFaceLocal(lm: Landmark2D, pzFixed: Float): Vec3? {
             val rayX = xSign * ((lm.u * intrinsics.imageWidthPx - intrinsics.cx) / intrinsics.fx)
             val rayY = -((lm.v * intrinsics.imageHeightPx - intrinsics.cy) / intrinsics.fy)
-            val zPt = (zMid + sFwd.z * pzFixed).coerceAtLeast(0.15f)
+            val denom = rayX * sFwd.x + rayY * sFwd.y + sFwd.z
+            if (!denom.isFinite() || denom > -0.25f) return null
+            val zPt = ((eyeMidCam.dot(sFwd) + pzFixed) / denom).coerceIn(0.15f, 1.50f)
             val relScreen = Vec3(
                 rayX * zPt - eyeMidCam.x,
                 rayY * zPt - eyeMidCam.y,
@@ -226,6 +293,13 @@ class UserFaceCalibrator(
             projectLandmarkToFaceLocal(lm, noseBridgeAnchor.z)?.let { p ->
                 if (abs(p.x) < 0.014f && p.y in -0.035f..0.005f) {
                     noseBridgeAnchor = Vec3.lerp(noseBridgeAnchor, p, alpha)
+                }
+            }
+        }
+        obs.midBridge?.let { lm ->
+            projectLandmarkToFaceLocal(lm, midBridgeAnchor.z)?.let { p ->
+                if (abs(p.x) < 0.014f && p.y in -0.025f..0.015f) {
+                    midBridgeAnchor = Vec3.lerp(midBridgeAnchor, p, alpha)
                 }
             }
         }

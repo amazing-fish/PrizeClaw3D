@@ -7,12 +7,10 @@ import kotlin.math.abs
  * CLOCK_MONOTONIC or CLOCK_BOOTTIME on Xiaomi/Qualcomm/MediaTek devices) onto the unified
  * CLOCK_BOOTTIME (SystemClock.elapsedRealtimeNanos) timeline.
  *
- * Uses an asymmetric lower-envelope tracker on `arrivalBootNanos - hwTimestampNanos`:
- *  - Lower arrival delays pull the estimated offset down rapidly (converging to the true
- *    clock offset + minimum HAL transport latency).
- *  - Larger arrival delays (OS scheduling/binder jitter) barely move the estimate, preventing
- *    delivery jitter from contaminating exposure midpoint or 200Hz gyroscope timestamps.
- *  - Sudden discontinuities (> 50ms, e.g. after deep sleep) re-anchor immediately.
+ * When a hardware timestamp matches `CLOCK_BOOTTIME` (`elapsedRealtimeNanos`) or
+ * `CLOCK_MONOTONIC` (`System.nanoTime`) directly within `[-5ms, 500ms]`, converts directly
+ * with microsecond accuracy and ZERO absorbed ISP/transport latency. Otherwise falls back to
+ * an asymmetric lower-envelope offset estimator.
  */
 class ClockDomainCalibrator(
     private val maxDiscontinuityNanos: Long = 50_000_000L,
@@ -35,6 +33,41 @@ class ClockDomainCalibrator(
 
     @Synchronized
     fun isCalibrated(): Boolean = initialized
+
+    /**
+     * Maps a hardware HAL timestamp onto `CLOCK_BOOTTIME` with zero absorbed transport delay
+     * whenever the timestamp clearly lies in `CLOCK_BOOTTIME` (`arrivalBootNanos`) or
+     * `CLOCK_MONOTONIC` (`arrivalMonoNanos`), falling back to the adaptive lower-envelope
+     * offset estimator for unknown clock domains.
+     */
+    @Synchronized
+    fun mapHardwareTimestampToBootNanos(
+        hwTimestampNanos: Long,
+        arrivalBootNanos: Long,
+        arrivalMonoNanos: Long? = null
+    ): Long {
+        if (hwTimestampNanos <= 0L) {
+            return arrivalBootNanos
+        }
+        val bootLag = arrivalBootNanos - hwTimestampNanos
+        if (bootLag in -5_000_000L..500_000_000L) {
+            offsetNanos = 0L
+            initialized = true
+            sampleCount++
+            return hwTimestampNanos
+        }
+        if (arrivalMonoNanos != null) {
+            val monoLag = arrivalMonoNanos - hwTimestampNanos
+            if (monoLag in -5_000_000L..500_000_000L) {
+                val bootMinusMono = arrivalBootNanos - arrivalMonoNanos
+                offsetNanos = bootMinusMono
+                initialized = true
+                sampleCount++
+                return hwTimestampNanos + bootMinusMono
+            }
+        }
+        return toBootTimeNanos(hwTimestampNanos, arrivalBootNanos)
+    }
 
     /**
      * Updates the clock offset from an observed `(hwTimestampNanos, arrivalBootNanos)` pair
@@ -78,6 +111,7 @@ class ClockDomainCalibrator(
         sensorTimestampNanos: Long,
         exposureTimeNanos: Long,
         arrivalBootNanos: Long,
+        arrivalMonoNanos: Long? = null,
         fallbackExposureNanos: Long = 10_000_000L,
         maxPlausibleAgeNanos: Long = 150_000_000L
     ): Long {
@@ -89,12 +123,25 @@ class ClockDomainCalibrator(
         if (sensorTimestampNanos <= 0L) {
             return arrivalBootNanos - halfExposureNs
         }
-        // Calibrate start-of-exposure timestamp against arrival minus minimum ISP transport
-        // (anchored using start-of-exposure + exposureTime so the envelope tracks actual
-        // readout-to-delivery latency rather than varying auto-exposure duration).
-        val readoutEndHwNanos = sensorTimestampNanos + safeExposureNs
-        val readoutEndBootNanos = toBootTimeNanos(readoutEndHwNanos, arrivalBootNanos)
-        val midpointBootNanos = readoutEndBootNanos - halfExposureNs
+
+        val bootLag = arrivalBootNanos - sensorTimestampNanos
+        val monoLag = if (arrivalMonoNanos != null) arrivalMonoNanos - sensorTimestampNanos else Long.MIN_VALUE
+        val midpointBootNanos = if (
+            bootLag in -5_000_000L..500_000_000L ||
+            (arrivalMonoNanos != null && monoLag in -5_000_000L..500_000_000L)
+        ) {
+            val startBootNanos = mapHardwareTimestampToBootNanos(
+                hwTimestampNanos = sensorTimestampNanos,
+                arrivalBootNanos = arrivalBootNanos,
+                arrivalMonoNanos = arrivalMonoNanos
+            )
+            startBootNanos + halfExposureNs
+        } else {
+            // Unknown hardware clock domain: anchor readout end via lower-envelope calibrator.
+            val readoutEndHwNanos = sensorTimestampNanos + safeExposureNs
+            val readoutEndBootNanos = toBootTimeNanos(readoutEndHwNanos, arrivalBootNanos)
+            readoutEndBootNanos - halfExposureNs
+        }
 
         val minAllowed = arrivalBootNanos - maxPlausibleAgeNanos
         return midpointBootNanos.coerceIn(minAllowed, arrivalBootNanos)

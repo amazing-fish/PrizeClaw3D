@@ -38,15 +38,15 @@ import kotlin.math.hypot
 
 /**
  * Decoupled 480x640 front-camera pipeline backed by CameraX + Camera2Interop and
- * MediaPipe Face Landmarker (Iris + Cranial anchors + Facial Transformation Matrix).
+ * MediaPipe Face Landmarker (Iris + Cranial anchors + Eyelids + Facial Transformation Matrix).
  *
- * Key v0.4.0 upgrades:
- *  - Reads hardware `CaptureResult.SENSOR_TIMESTAMP` + `SENSOR_EXPOSURE_TIME / 2` via
- *    `Camera2Interop` and calibrates onto unified `CLOCK_BOOTTIME` via [ClockDomainCalibrator]
- *    so OOSM raw gyroscope integration is phase-locked to actual photon capture midpoint.
- *  - Preserves rowStride-safe RGBA copy + upright portrait Bitmap rotation (`rotationDegrees = 0`).
- *  - Feeds 11 rigid cranial + iris landmarks into [EyePositionSolver.solveWithCranialPnP] with
- *    online [UserFaceCalibrator] for seamless single-eye side-profile tracking up to ±45°.
+ * Key v0.5.0 upgrades:
+ *  - Ping-pong double-buffered upright Bitmaps + atomic `inFlight` gate (150ms watchdog)
+ *    eliminating async `detectAsync` Bitmap read/write races and inference queue oscillation.
+ *  - Passes both `CLOCK_BOOTTIME` (`elapsedRealtimeNanos`) and `CLOCK_MONOTONIC` (`System.nanoTime`)
+ *    into [ClockDomainCalibrator] for zero-transport-bias hardware exposure midpoint alignment.
+ *  - Extracts mid-bridge (#197) and eyelid blink landmarks (#159/#145, #386/#374) so
+ *    [EyePositionSolver.solveWithCranialPnP] locks onto rigid facial bone immune to eye saccades.
  */
 class FrontCameraTracker(
     private val context: Context,
@@ -59,6 +59,7 @@ class FrontCameraTracker(
     companion object {
         private const val TAG = "FrontCameraTracker"
         private const val MODEL_ASSET_PATH = "face_landmarker.task"
+        private const val IN_FLIGHT_WATCHDOG_NANOS = 150_000_000L
         private val TARGET_ANALYSIS_SIZE = Size(480, 640)
     }
 
@@ -90,6 +91,10 @@ class FrontCameraTracker(
     private var cameraOffsetOverrideMeters: Vec3? = null
 
     private val isRunning = AtomicBoolean(false)
+    private val inFlight = AtomicBoolean(false)
+    @Volatile
+    private var inFlightStartedBootNanos = 0L
+
     private val pendingMeta = ConcurrentHashMap<Long, PendingFrameMeta>()
     private val exposureBySensorTs = ConcurrentHashMap<Long, CaptureExposureMeta>()
     @Volatile
@@ -98,10 +103,11 @@ class FrontCameraTracker(
     private val faceCalibrator = UserFaceCalibrator()
     private var lastSubmittedTimestampMs = 0L
 
-    // Reused RGBA buffers on the single-threaded camera executor (zero per-frame GC).
+    // Reused RGBA buffers + ping-pong upright Bitmaps on the camera executor (zero GC & zero race).
     private var reusableRawBitmap: Bitmap? = null
-    private var reusableUprightBitmap: Bitmap? = null
-    private var reusableUprightCanvas: android.graphics.Canvas? = null
+    private val reusableUprightBitmaps = arrayOfNulls<Bitmap>(2)
+    private val reusableUprightCanvases = arrayOfNulls<android.graphics.Canvas>(2)
+    private var uprightSlot = 0
     private var reusableTightRgba: java.nio.ByteBuffer? = null
     private var reusableRowTmp: ByteArray? = null
     private val rotationMatrix = android.graphics.Matrix()
@@ -119,6 +125,8 @@ class FrontCameraTracker(
         activeScreenSpec = screenSpec
         if (!isRunning.compareAndSet(false, true)) return
 
+        inFlight.set(false)
+        inFlightStartedBootNanos = 0L
         cameraClockCalibrator.reset()
         exposureBySensorTs.clear()
         hardwareProfile = AndroidDeviceCalibration.readFrontCameraProfile(context, screenSpec)
@@ -147,6 +155,7 @@ class FrontCameraTracker(
 
     fun stop() {
         if (!isRunning.compareAndSet(true, false)) return
+        inFlight.set(false)
         try {
             cameraProvider?.unbindAll()
         } catch (e: Exception) {
@@ -167,9 +176,11 @@ class FrontCameraTracker(
             faceLandmarker = null
             reusableRawBitmap?.recycle()
             reusableRawBitmap = null
-            reusableUprightBitmap?.recycle()
-            reusableUprightBitmap = null
-            reusableUprightCanvas = null
+            for (i in reusableUprightBitmaps.indices) {
+                reusableUprightBitmaps[i]?.recycle()
+                reusableUprightBitmaps[i] = null
+                reusableUprightCanvases[i] = null
+            }
             reusableTightRgba = null
             reusableRowTmp = null
         }
@@ -196,6 +207,7 @@ class FrontCameraTracker(
                     .setOutputFacialTransformationMatrixes(true)
                     .setResultListener(::onLandmarkerResult)
                     .setErrorListener { err ->
+                        inFlight.set(false)
                         Log.w(TAG, "MediaPipe FaceLandmarker error ($label): ${err.message}")
                     }
                     .build()
@@ -230,8 +242,6 @@ class FrontCameraTracker(
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
 
-        // Attach Camera2 CaptureCallback to harvest hardware SENSOR_TIMESTAMP and
-        // SENSOR_EXPOSURE_TIME for sub-millisecond exposure midpoint alignment.
         Camera2Interop.Extender(analysisBuilder).setSessionCaptureCallback(
             object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(
@@ -287,7 +297,6 @@ class FrontCameraTracker(
         if (rowStride == rowBytes) {
             rawBmp.copyPixelsFromBuffer(buffer)
         } else {
-            // Strip per-row alignment padding present on Snapdragon/Exynos/Dimensity devices.
             val totalBytes = rowBytes * height
             var tight = reusableTightRgba
             if (tight == null || tight.capacity() != totalBytes) {
@@ -311,29 +320,32 @@ class FrontCameraTracker(
         return rawBmp
     }
 
-    private fun rotateBitmapUpright(rawBmp: Bitmap, rotationDegrees: Int): Bitmap {
+    private fun rotateBitmapUprightPingPong(rawBmp: Bitmap, rotationDegrees: Int): Bitmap {
         val normRot = ((rotationDegrees % 360) + 360) % 360
-        if (normRot == 0) return rawBmp
-
         val rawW = rawBmp.width
         val rawH = rawBmp.height
         val uprightW = if (normRot == 90 || normRot == 270) rawH else rawW
         val uprightH = if (normRot == 90 || normRot == 270) rawW else rawH
 
-        var dst = reusableUprightBitmap
-        var canvas = reusableUprightCanvas
+        val slot = uprightSlot
+        uprightSlot = 1 - slot
+
+        var dst = reusableUprightBitmaps[slot]
+        var canvas = reusableUprightCanvases[slot]
         if (dst == null || dst.width != uprightW || dst.height != uprightH || canvas == null) {
             dst?.recycle()
             dst = Bitmap.createBitmap(uprightW, uprightH, Bitmap.Config.ARGB_8888)
             canvas = android.graphics.Canvas(dst)
-            reusableUprightBitmap = dst
-            reusableUprightCanvas = canvas
+            reusableUprightBitmaps[slot] = dst
+            reusableUprightCanvases[slot] = canvas
         }
 
         rotationMatrix.reset()
-        rotationMatrix.postTranslate(-rawW * 0.5f, -rawH * 0.5f)
-        rotationMatrix.postRotate(normRot.toFloat())
-        rotationMatrix.postTranslate(uprightW * 0.5f, uprightH * 0.5f)
+        if (normRot != 0) {
+            rotationMatrix.postTranslate(-rawW * 0.5f, -rawH * 0.5f)
+            rotationMatrix.postRotate(normRot.toFloat())
+            rotationMatrix.postTranslate(uprightW * 0.5f, uprightH * 0.5f)
+        }
         canvas.drawBitmap(rawBmp, rotationMatrix, null)
         return dst
     }
@@ -347,30 +359,34 @@ class FrontCameraTracker(
             if (!isRunning.get()) return
 
             val arrivalBootNanos = SystemClock.elapsedRealtimeNanos()
+            val arrivalMonoNanos = System.nanoTime()
+
+            // Gate overlapping async MediaPipe submissions so queue buildup never causes latency oscillation.
+            if (inFlight.get() && (arrivalBootNanos - inFlightStartedBootNanos) < IN_FLIGHT_WATCHDOG_NANOS) {
+                return
+            }
+
             val width = imageProxy.width
             val height = imageProxy.height
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
             val sensorHwTs = imageProxy.imageInfo.timestamp
 
-            // Look up exact Camera2 SENSOR_EXPOSURE_TIME matched by SENSOR_TIMESTAMP and
-            // map hardware exposure midpoint onto unified CLOCK_BOOTTIME (immune to Xiaomi
-            // CLOCK_MONOTONIC vs CLOCK_BOOTTIME domain split).
             val expMeta = exposureBySensorTs.remove(sensorHwTs)
             val exposureNs = expMeta?.exposureTimeNanos?.takeIf { it > 0L } ?: lastKnownExposureNanos
             val calibAnchorBoot = expMeta?.captureCompletedBootNanos ?: arrivalBootNanos
             val exposureMidpointBootNanos = cameraClockCalibrator.calibrateCameraExposureMidpoint(
                 sensorTimestampNanos = sensorHwTs,
                 exposureTimeNanos = exposureNs,
-                arrivalBootNanos = minOf(arrivalBootNanos, calibAnchorBoot)
+                arrivalBootNanos = minOf(arrivalBootNanos, calibAnchorBoot),
+                arrivalMonoNanos = arrivalMonoNanos
             )
 
             val timestampMs = maxOf(SystemClock.uptimeMillis(), lastSubmittedTimestampMs + 1L)
             lastSubmittedTimestampMs = timestampMs
 
-            // Copy RGBA plane safely (handling padded rowStride) and rotate into upright portrait
-            // frame so MediaPipe landmarks and facial transformation matrix match upright intrinsics.
+            // Copy RGBA plane safely and render into dedicated ping-pong upright Bitmap slot.
             val rawBmp = copyRgbaPlaneToBitmap(imageProxy)
-            val uprightBmp = rotateBitmapUpright(rawBmp, rotationDegrees)
+            val uprightBmp = rotateBitmapUprightPingPong(rawBmp, rotationDegrees)
 
             val profile = hardwareProfile
             val intrinsics = if (profile != null) {
@@ -398,7 +414,6 @@ class FrontCameraTracker(
                 )
             }
 
-            // Populate trace recorder metadata header on first frame if recording is active.
             traceRecorder?.let { rec ->
                 if (rec.isRecording()) {
                     val spec = activeScreenSpec
@@ -407,7 +422,7 @@ class FrontCameraTracker(
                         ?: Vec3.ZERO
                     rec.updateMetaIfMissing(
                         TrackingTraceCodec.TraceMeta(
-                            version = "0.4.0-vio-tracking",
+                            version = "0.5.0-steady-wide",
                             screenWidthMeters = spec?.widthMeters ?: 0.068,
                             screenHeightMeters = spec?.heightMeters ?: 0.150,
                             intrinsics = intrinsics,
@@ -434,8 +449,11 @@ class FrontCameraTracker(
                 .setRotationDegrees(0)
                 .build()
 
+            inFlightStartedBootNanos = arrivalBootNanos
+            inFlight.set(true)
             landmarker.detectAsync(mpImage, procOptions, timestampMs)
         } catch (e: Exception) {
+            inFlight.set(false)
             Log.w(TAG, "Frame analysis exception", e)
         } finally {
             imageProxy.close()
@@ -443,6 +461,7 @@ class FrontCameraTracker(
     }
 
     private fun onLandmarkerResult(result: FaceLandmarkerResult, @Suppress("UNUSED_PARAMETER") input: MPImage) {
+        inFlight.set(false)
         val meta = pendingMeta.remove(result.timestampMs()) ?: return
         val resultBootNanos = SystemClock.elapsedRealtimeNanos()
         val landmarksList = result.faceLandmarks()
@@ -515,7 +534,12 @@ class FrontCameraTracker(
             nasion = lmAt(FaceObservation.LM_NASION),
             noseBridge = lmAt(FaceObservation.LM_NOSE_BRIDGE),
             glabella = lmAt(FaceObservation.LM_GLABELLA),
-            faceTransformColumnMajor4x4 = faceMatrix
+            faceTransformColumnMajor4x4 = faceMatrix,
+            midBridge = lmAt(FaceObservation.LM_MID_BRIDGE),
+            leftUpperLid = lmAt(FaceObservation.LM_LEFT_UPPER_LID),
+            leftLowerLid = lmAt(FaceObservation.LM_LEFT_LOWER_LID),
+            rightUpperLid = lmAt(FaceObservation.LM_RIGHT_UPPER_LID),
+            rightLowerLid = lmAt(FaceObservation.LM_RIGHT_LOWER_LID)
         )
 
         traceRecorder?.recordCamera(

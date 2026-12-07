@@ -246,8 +246,10 @@ class FilamentRenderer(
             physicalScreenWidthMeters = screenSpec.widthMeters,
             physicalScreenHeightMeters = screenSpec.heightMeters,
             eyePhysicalMeters = fused.eyeScreenMeters,
-            windowDepthRatio = 1.85,
-            parallaxAngleGain = 1.0,
+            windowDepthRatio = 1.78,
+            parallaxAngleGain = 1.65,
+            parallaxAngleGainY = 1.40,
+            maxVirtualAngleDeg = 62.0,
             nearVirtual = 0.05,
             farVirtual = 25.0
         )

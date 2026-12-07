@@ -14,19 +14,22 @@ import kotlin.math.tan
  *     (200Hz+) raw `TYPE_GYROSCOPE` angular velocities (`RawGyroRingBuffer`), eliminating the
  *     30Hz phase-fighting sawtooth jitter between delayed camera frames and handheld motion.
  *  2. **Ray (`rx = X/Z`, `ry = Y/Z`) vs. Inverse-Depth (`rho = 1/Z`) decoupling** with
- *     independent 2-state Constant-Velocity Kalman filters and anisotropic noise covariances,
- *     cutting off monocular depth noise from leaking into lateral parallax and providing
- *     smooth 60fps velocity extrapolation during head sway.
- *  3. **1.5-second Edge-Hold + relative gyroscope continuation** on temporary side-profile
- *     face loss, only gently damping back toward neutral after complete loss exceeds 1.5s.
+ *     independent 2-state Constant-Velocity Kalman filters, micro-innovation deadband, and
+ *     bounded 18ms head-only lookahead (preventing velocity-noise amplification on still-phone
+ *     head movements).
+ *  3. **Critically-Damped 2nd-Order Spring (`smoothDamp3D`) in the Gyro-Forwarded Render Frame**,
+ *     eliminating 30Hz step-and-shudder on 60Hz/120Hz displays while keeping handheld phone
+ *     rotation response at zero smoothing lag.
+ *  4. **2.0-second Edge-Hold + relative gyroscope continuation** up to ±56° for comfortable
+ *     wide-angle side-profile peeking without center snap-back.
  */
 class HeadPoseFusion(
     val defaultEyeMeters: Vec3 = Vec3(0f, 0.02f, 0.45f),
     private val rawGyroBuffer: RawGyroRingBuffer? = null,
-    private val edgeHoldSeconds: Float = 1.50f,
+    private val edgeHoldSeconds: Float = 2.00f,
     private val degradeTimeConstantSeconds: Float = 0.90f,
     private val reacquireBlendSeconds: Float = 0.26f,
-    private val maxParallaxAngleDeg: Float = 42f
+    private val maxParallaxAngleDeg: Float = 56f
 ) {
 
     enum class TrackingState {
@@ -49,8 +52,8 @@ class HeadPoseFusion(
     )
 
     /**
-     * 2-state Constant-Velocity scalar Kalman filter `[x, v]` with exponential velocity decay
-     * and innovation-adaptive process noise (calm when stationary, responsive during motion).
+     * 2-state Constant-Velocity scalar Kalman filter `[x, v]` with exponential velocity decay,
+     * innovation micro-deadband (suppresses noise-driven Q inflation), and smooth Huber gating.
      */
     private class ScalarCvKalman(
         private val baseMeasSigma: Float,
@@ -58,7 +61,8 @@ class HeadPoseFusion(
         private val qAccelMoving: Float,
         private val velDecayTauSec: Float,
         private val huberThreshold: Float,
-        private val maxAbsVel: Float
+        private val maxAbsVel: Float,
+        private val microDeadband: Float = 0f
     ) {
         var x: Float = 0f
         var v: Float = 0f
@@ -88,18 +92,10 @@ class HeadPoseFusion(
             initialized = true
         }
 
-        /**
-         * Shifts position directly (e.g. for known rigid gyro rotation already accounted for)
-         * without distorting the residual head velocity estimate.
-         */
         fun setPositionFromGyro(newX: Float) {
             x = newX
         }
 
-        /**
-         * Predicts state forward by [dtSec] and updates with observation [meas], returning the
-         * normalized innovation `|z - x_pred| / sqrt(S)` for cross-axis motion adaptation.
-         */
         fun predictAndUpdate(
             dtSec: Float,
             meas: Float,
@@ -113,7 +109,6 @@ class HeadPoseFusion(
             val dt = dtSec.coerceIn(1e-3f, 0.25f)
             val gamma = exp((-dt / velDecayTauSec).toDouble()).toFloat()
 
-            // State prediction: x' = x + v * dt, v' = gamma * v
             val xPred = x + v * dt
             val vPred = (v * gamma).coerceIn(-maxAbsVel, maxAbsVel)
 
@@ -121,29 +116,35 @@ class HeadPoseFusion(
             val sigmaR = baseMeasSigma * measNoiseScale.coerceAtLeast(0.5f)
             var rVar = sigmaR * sigmaR
 
-            // Smooth Huber downweighting on outlier measurement spikes (protects depth especially).
             val absInnov = abs(innov)
             if (absInnov > huberThreshold) {
                 val ratio = absInnov / huberThreshold
                 rVar *= (ratio * ratio).coerceAtMost(64f)
             }
 
-            // Compute normalized innovation using predicted stationary covariance; update EMA so
-            // single-frame Gaussian noise does NOT pump process noise up while sustained motion does.
             val roughS = p00 + 2f * dt * p01 + dt * dt * p11 + rVar
             val roughZ = absInnov / sqrt(roughS.coerceAtLeast(1e-10f))
-            innovEma = innovEma * 0.65f + roughZ * 0.35f
 
-            val velHint = abs(vPred) / (maxAbsVel * 0.14f)
-            val activity = maxOf(
-                smoothRamp(roughZ, 2.6f, 5.2f),
-                smoothRamp(innovEma, 1.55f, 3.0f),
-                smoothRamp(velHint, 0.30f, 1.0f),
-                motionActivityHint.coerceIn(0f, 1f)
-            )
+            val activity: Float
+            if (absInnov < microDeadband) {
+                // Within landmark noise deadband: decay EMA calmly so tiny jitter never pumps Q up.
+                innovEma *= 0.85f
+                activity = maxOf(
+                    smoothRamp(abs(vPred) / (maxAbsVel * 0.14f), 0.35f, 1.0f),
+                    motionActivityHint.coerceIn(0f, 1f) * 0.5f
+                )
+            } else {
+                innovEma = innovEma * 0.65f + roughZ * 0.35f
+                val velHint = abs(vPred) / (maxAbsVel * 0.14f)
+                activity = maxOf(
+                    smoothRamp(roughZ, 2.6f, 5.2f),
+                    smoothRamp(innovEma, 1.55f, 3.0f),
+                    smoothRamp(velHint, 0.30f, 1.0f),
+                    motionActivityHint.coerceIn(0f, 1f)
+                )
+            }
             val qAccel = qAccelStill + (qAccelMoving - qAccelStill) * activity
 
-            // Continuous white-noise acceleration process covariance Q(dt).
             val dt2 = dt * dt
             val dt3 = dt2 * dt
             val dt4 = dt2 * dt2
@@ -151,12 +152,10 @@ class HeadPoseFusion(
             val q01 = 0.5f * dt3 * qAccel
             val q11 = dt2 * qAccel
 
-            // Predicted covariance P^- = F P F^T + Q
             val pp00 = p00 + 2f * dt * p01 + dt2 * p11 + q00
             val pp01 = gamma * (p01 + dt * p11) + q01
             val pp11 = gamma * gamma * p11 + q11
 
-            // Kalman gain K = P^- H^T / (H P^- H^T + R), with H = [1, 0].
             val s = (pp00 + rVar).coerceAtLeast(1e-10f)
             val k0 = pp00 / s
             val k1 = pp01 / s
@@ -164,19 +163,13 @@ class HeadPoseFusion(
             x = xPred + k0 * innov
             v = (vPred + k1 * innov).coerceIn(-maxAbsVel, maxAbsVel)
 
-            // Joseph-like stabilized covariance update: P = (I - K H) P^-
             p00 = ((1f - k0) * pp00).coerceAtLeast(1e-9f)
             p01 = (1f - k0) * pp01
             p11 = (pp11 - k1 * pp01).coerceAtLeast(1e-7f)
 
-            return absInnov / sqrt(s)
+            return if (absInnov < microDeadband) 0f else absInnov / sqrt(s)
         }
 
-        /**
-         * Extrapolates position smoothly ahead by [dtAheadSec]: strictly linear up to
-         * [linearHorizonSec] so consecutive 30fps camera updates are mathematically additive
-         * (zero 30Hz velocity-reset step), then smoothly saturates with [tailTauSec] beyond.
-         */
         fun extrapolate(dtAheadSec: Float, linearHorizonSec: Float, tailTauSec: Float): Float {
             if (!initialized || dtAheadSec <= 0f) return x
             val effDt = if (dtAheadSec <= linearHorizonSec) {
@@ -196,32 +189,35 @@ class HeadPoseFusion(
         }
     }
 
-    // Decoupled anisotropic Kalman filters:
-    //  - Lateral rays (rx, ry): sharp measurement precision (~0.0040 rad ≈ 1.8mm @ 45cm), agile motion tracking
-    //  - Inverse depth (rho = 1/Z): heavy noise suppression (~0.035 m^-1 ≈ 7mm @ 45cm), robust Huber gating
+    // Decoupled anisotropic Kalman filters calibrated for real mobile landmark jitter:
+    //  - Lateral rays (rx, ry): sigma=0.0055 rad, calm still Q=0.006, controlled motion Q=2.6, microDeadband=0.0022 rad
+    //  - Inverse depth (rho = 1/Z): heavy noise suppression, zero forward velocity extrapolation
     private val kfRx = ScalarCvKalman(
-        baseMeasSigma = 0.0040f,
-        qAccelStill = 0.014f,
-        qAccelMoving = 20.0f,
-        velDecayTauSec = 0.45f,
+        baseMeasSigma = 0.0055f,
+        qAccelStill = 0.006f,
+        qAccelMoving = 2.6f,
+        velDecayTauSec = 0.35f,
         huberThreshold = 0.14f,
-        maxAbsVel = 3.5f
+        maxAbsVel = 3.5f,
+        microDeadband = 0.0022f
     )
     private val kfRy = ScalarCvKalman(
-        baseMeasSigma = 0.0040f,
-        qAccelStill = 0.014f,
-        qAccelMoving = 20.0f,
-        velDecayTauSec = 0.45f,
+        baseMeasSigma = 0.0055f,
+        qAccelStill = 0.006f,
+        qAccelMoving = 2.6f,
+        velDecayTauSec = 0.35f,
         huberThreshold = 0.14f,
-        maxAbsVel = 3.5f
+        maxAbsVel = 3.5f,
+        microDeadband = 0.0022f
     )
     private val kfInvZ = ScalarCvKalman(
-        baseMeasSigma = 0.060f,
-        qAccelStill = 0.004f,
-        qAccelMoving = 1.5f,
-        velDecayTauSec = 0.18f,
+        baseMeasSigma = 0.070f,
+        qAccelStill = 0.003f,
+        qAccelMoving = 1.0f,
+        velDecayTauSec = 0.16f,
         huberThreshold = 0.25f,
-        maxAbsVel = 1.8f
+        maxAbsVel = 1.8f,
+        microDeadband = 0.015f
     )
 
     private val maxTanAngle = tan(Math.toRadians(maxParallaxAngleDeg.toDouble())).toFloat()
@@ -236,17 +232,19 @@ class HeadPoseFusion(
 
     // Render loop state
     private var currentRenderedEyeScreen = defaultEyeMeters
+    private var renderVel = Vec3.ZERO
     private var lastRenderTimestampNanos = 0L
+    private var lastRenderDeviceQuat: Quat? = null
     private var state: TrackingState = TrackingState.DEGRADING_TO_DEFAULT
     private var reacquireStartEye = defaultEyeMeters
     private var reacquireElapsedSec = 0f
     private var recentMotionActivity = 0f
 
-    // Angular limits: tiny tremor deadband (~0.07 deg) for raw gyro, generous clamp so fast tilts
-    // never fight camera OOSM, and safe cap during 1.5s Edge-Hold.
+    // Angular limits: tiny tremor deadband (~0.07 deg) for raw gyro, wide-angle gyro clamps
+    // supporting ±56° peeking during active tracking & 2.0s Edge-Hold.
     private val tremorDeadbandRad = Math.toRadians(0.07).toFloat()
-    private val maxTrackingGyroDeltaRad = Math.toRadians(22.0).toFloat()
-    private val maxEdgeHoldGyroDeltaRad = Math.toRadians(30.0).toFloat()
+    private val maxTrackingGyroDeltaRad = Math.toRadians(35.0).toFloat()
+    private val maxEdgeHoldGyroDeltaRad = Math.toRadians(52.0).toFloat()
 
     private var manualOverrideEye: Vec3? = null
 
@@ -277,6 +275,8 @@ class HeadPoseFusion(
     @Synchronized
     fun setManualOverride(eyeMeters: Vec3?) {
         manualOverrideEye = eyeMeters?.let { clampSafeEye(it) }
+        renderVel = Vec3.ZERO
+        lastRenderDeviceQuat = null
         if (manualOverrideEye != null) {
             state = TrackingState.MANUAL_PREVIEW
             currentRenderedEyeScreen = manualOverrideEye!!
@@ -302,7 +302,6 @@ class HeadPoseFusion(
     ) {
         if (manualOverrideEye != null) return
 
-        // Drop strictly out-of-order older camera frames so OOSM timestamp stays monotonic.
         if (hasEverTracked && lastCameraExpNanos > 0L && frameTimestampNanos <= lastCameraExpNanos) {
             return
         }
@@ -321,10 +320,14 @@ class HeadPoseFusion(
             snapFiltersTo(clampedRaw)
             reacquireStartEye = currentRenderedEyeScreen
             reacquireElapsedSec = 0f
+            renderVel = Vec3.ZERO
             state = TrackingState.REACQUIRING
             hasEverTracked = true
             lastCameraExpNanos = frameTimestampNanos
             lastValidCamQuat = qCam
+            if (lastRenderDeviceQuat == null && deviceQuatAtFrame != null) {
+                lastRenderDeviceQuat = qCam
+            }
             lastTrackingMode = trackingMode
             lastYawDeg = yawDeg
             pendingOutlierCount = 0
@@ -335,9 +338,7 @@ class HeadPoseFusion(
             .coerceIn(1e-3f, 0.50f)
 
         // 1. Account for exact device rotation over [lastCameraExpNanos, frameTimestampNanos]
-        //    via raw 200Hz gyroscope integration (or legacy quaternion delta fallback).
-        //    Rotating the previous eye estimate into the new frame BEFORE Kalman prediction
-        //    ensures handheld device tilt does NOT excite false head velocity!
+        //    so handheld device tilt does NOT excite false head velocity.
         val deltaQuat = computeDeviceDeltaQuat(
             fromNanos = lastCameraExpNanos,
             toNanos = frameTimestampNanos,
@@ -353,8 +354,7 @@ class HeadPoseFusion(
             kfInvZ.setPositionFromGyro(1f / rz)
         }
 
-        // 2. Decoupled ray-only outlier gate (~16 deg single-frame jump requires 2 corroborating
-        //    frames). Crucially, a monocular depth spike can NEVER reject valid lateral rays!
+        // 2. Decoupled ray-only outlier gate (~16 deg single-frame jump requires 2 corroborating frames).
         val predRx = kfRx.x + kfRx.v * dtSec.coerceAtMost(0.10f)
         val predRy = kfRy.x + kfRy.v * dtSec.coerceAtMost(0.10f)
         val rayJump = hypot((obsRx - predRx).toDouble(), (obsRy - predRy).toDouble()).toFloat()
@@ -366,7 +366,7 @@ class HeadPoseFusion(
         }
         pendingOutlierCount = 0
 
-        // 3. Anisotropic decoupled Kalman updates (ray precision vs heavily damped inverse-depth).
+        // 3. Anisotropic decoupled Kalman updates.
         val confScale = (1f / confidence.coerceIn(0.35f, 1.0f))
         val effRayNoise = rayNoiseScale * confScale
         val effDepthNoise = depthNoiseScale * confScale
@@ -374,11 +374,8 @@ class HeadPoseFusion(
         val zRx = kfRx.predictAndUpdate(dtSec, obsRx, effRayNoise, recentMotionActivity)
         val zRy = kfRy.predictAndUpdate(dtSec, obsRy, effRayNoise, recentMotionActivity)
         val rayActivity = ((maxOf(zRx, zRy) - 2.0f) / 2.5f).coerceIn(0f, 1f)
-        // Strictly decouple inverse depth from lateral ray motion activity so head sway or
-        // handheld pans never pump monocular Z noise into depth!
         kfInvZ.predictAndUpdate(dtSec, obsInvZ, effDepthNoise, 0f)
 
-        // Clamp inverse depth strictly inside safe physical viewing envelope.
         kfInvZ.x = kfInvZ.x.coerceIn(1f / 0.90f, 1f / 0.22f)
         kfRx.x = kfRx.x.coerceIn(-maxTanAngle, maxTanAngle)
         kfRy.x = kfRy.x.coerceIn(-maxTanAngle, maxTanAngle)
@@ -387,7 +384,6 @@ class HeadPoseFusion(
         val instMotion = maxOf(rayActivity, ((speedMag - 0.08f) / 0.45f).coerceIn(0f, 1f))
         recentMotionActivity = recentMotionActivity * 0.75f + instMotion * 0.25f
 
-        // Smoothly re-enter TRACKING from EDGE_HOLD without triggering a harsh center-reacquire blend.
         if (state == TrackingState.EDGE_HOLD || state == TrackingState.OCCLUSION_HOLD) {
             state = TrackingState.TRACKING
         } else if (state != TrackingState.REACQUIRING) {
@@ -402,7 +398,7 @@ class HeadPoseFusion(
 
     /**
      * Notifies the fusion module that a camera frame completed with no valid face detection.
-     * Enters 1.5s Edge-Hold with gyro continuation instead of snapping back to center!
+     * Enters 2.0s Edge-Hold with gyro continuation instead of snapping back to center.
      */
     @Synchronized
     fun onFaceLost(frameTimestampNanos: Long) {
@@ -421,8 +417,8 @@ class HeadPoseFusion(
     }
 
     /**
-     * Samples the OOSM gyro-reintegrated, velocity-extrapolated 3D eye pose for the current
-     * 60fps render frame at `[renderTimestampNanos]` (`CLOCK_BOOTTIME`).
+     * Samples the OOSM gyro-reintegrated, critically-damped 3D eye pose for the current
+     * 60fps/120fps render frame at `[renderTimestampNanos]` (`CLOCK_BOOTTIME`).
      */
     @Synchronized
     fun sampleForRender(
@@ -431,6 +427,7 @@ class HeadPoseFusion(
     ): FusedEyeState {
         manualOverrideEye?.let { manual ->
             currentRenderedEyeScreen = manual
+            renderVel = Vec3.ZERO
             return FusedEyeState(
                 eyeScreenMeters = manual,
                 state = TrackingState.MANUAL_PREVIEW,
@@ -458,6 +455,7 @@ class HeadPoseFusion(
                 dtRender,
                 degradeTimeConstantSeconds
             )
+            renderVel = Vec3.ZERO
             return FusedEyeState(
                 eyeScreenMeters = currentRenderedEyeScreen,
                 state = TrackingState.DEGRADING_TO_DEFAULT,
@@ -472,39 +470,31 @@ class HeadPoseFusion(
         val camAgeSec = ((renderTimestampNanos - lastCameraExpNanos) * 1e-9).toFloat()
             .coerceAtLeast(0f)
 
-        // State machine transitions:
-        //  - 0 .. 1.5s without camera update -> EDGE_HOLD (parked at edge + gyro continuation)
-        //  - > 1.5s without camera update    -> DEGRADING_TO_DEFAULT (slow gentle drift)
         if (camAgeSec > edgeHoldSeconds) {
             state = TrackingState.DEGRADING_TO_DEFAULT
         } else if (camAgeSec > 0.14f && state == TrackingState.TRACKING) {
             state = TrackingState.EDGE_HOLD
         }
 
-        // 1. Extrapolate anchored head state forward over the camera pipeline lag using the
-        //    anisotropic Kalman velocity states (smoothly damped so Edge-Hold parks cleanly).
+        // 1. Bounded head-only velocity lookahead (max 18ms + 8ms tail) prevents 30Hz overshoot
+        //    and velocity-noise amplification while bridging camera frame steps smoothly.
         val inEdgeHold = state == TrackingState.EDGE_HOLD || state == TrackingState.OCCLUSION_HOLD
         val rxExtrapolated = if (inEdgeHold) {
-            kfRx.extrapolate(camAgeSec, linearHorizonSec = 0.0f, tailTauSec = 0.028f)
+            kfRx.extrapolate(camAgeSec, linearHorizonSec = 0.0f, tailTauSec = 0.015f)
         } else {
-            kfRx.extrapolate(camAgeSec, linearHorizonSec = 0.080f, tailTauSec = 0.025f)
+            kfRx.extrapolate(camAgeSec, linearHorizonSec = 0.018f, tailTauSec = 0.008f)
         }
         val ryExtrapolated = if (inEdgeHold) {
-            kfRy.extrapolate(camAgeSec, linearHorizonSec = 0.0f, tailTauSec = 0.028f)
+            kfRy.extrapolate(camAgeSec, linearHorizonSec = 0.0f, tailTauSec = 0.015f)
         } else {
-            kfRy.extrapolate(camAgeSec, linearHorizonSec = 0.080f, tailTauSec = 0.025f)
+            kfRy.extrapolate(camAgeSec, linearHorizonSec = 0.018f, tailTauSec = 0.008f)
         }
-        // Conservative depth velocity extrapolation so monocular Z jitter stays silent.
-        val invZExtrapolated = kfInvZ.extrapolate(
-            camAgeSec,
-            linearHorizonSec = 0.015f,
-            tailTauSec = 0.015f
-        ).coerceIn(1f / 0.90f, 1f / 0.22f)
-
+        // Zero forward velocity extrapolation on inverse depth so monocular Z jitter stays silent.
+        val invZExtrapolated = kfInvZ.x.coerceIn(1f / 0.90f, 1f / 0.22f)
         val zAtExp = 1f / invZExtrapolated
         val eyeAtExp = clampSafeEye(Vec3(rxExtrapolated * zAtExp, ryExtrapolated * zAtExp, zAtExp))
 
-        // 2. OOSM Fixed-Lag Raw Gyro Retro-Reintegration over [lastCameraExpNanos, renderTimestampNanos]!
+        // 2. OOSM Fixed-Lag Raw Gyro Retro-Reintegration over [lastCameraExpNanos, renderTimestampNanos].
         var gyroPredicted = false
         var oosmGyroActive = false
         val predictedScreenEye: Vec3 = if (camAgeSec <= edgeHoldSeconds) {
@@ -550,19 +540,31 @@ class HeadPoseFusion(
             eyeAtExp
         }
 
-        // 3. Zero-lag gyro-forwarded render polish:
-        //    Rotate `currentRenderedEyeScreen` by the inter-frame raw gyro step BEFORE damping
-        //    toward `predictedScreenEye`, eliminating smoothing phase lag during handheld tilts
-        //    while preserving silky 60fps camera innovation smoothing!
-        val gyroForwardedCurrent: Vec3 = if (oosmGyroActive && prevRenderNanos > 0L && renderTimestampNanos > prevRenderNanos) {
+        // 3. Zero-lag gyro-forwarding of BOTH rendered position and spring velocity, followed by
+        //    C1-continuous Critically-Damped 2nd-Order Spring (`smoothDamp3D`).
+        var gyroForwardedCurrent = currentRenderedEyeScreen
+        var gyroForwardedVel = renderVel
+
+        if (oosmGyroActive && prevRenderNanos > 0L && renderTimestampNanos > prevRenderNanos) {
             val stepRes = rawGyroBuffer!!.integrateDeltaQuat(prevRenderNanos, renderTimestampNanos)
             if (stepRes.intervalsIntegrated > 0 && stepRes.angleRad > tremorDeadbandRad * 0.5f) {
-                clampSafeEye(stepRes.deltaQuat.conjugate().rotate(currentRenderedEyeScreen))
-            } else {
-                currentRenderedEyeScreen
+                val qStepInv = stepRes.deltaQuat.conjugate()
+                gyroForwardedCurrent = clampSafeEye(qStepInv.rotate(currentRenderedEyeScreen))
+                gyroForwardedVel = qStepInv.rotate(renderVel)
             }
-        } else {
-            currentRenderedEyeScreen
+        } else if (!oosmGyroActive && latestDeviceQuat != null && camAgeSec <= edgeHoldSeconds) {
+            val qNow = latestDeviceQuat.normalized()
+            val qPrevRender = lastRenderDeviceQuat ?: lastValidCamQuat
+            val stepDq = (qPrevRender.conjugate() * qNow).normalized()
+            val stepAngle = stepDq.angularDistanceRad(Quat.IDENTITY)
+            if (stepAngle > tremorDeadbandRad * 0.5f) {
+                val qStepInv = stepDq.conjugate()
+                gyroForwardedCurrent = clampSafeEye(qStepInv.rotate(currentRenderedEyeScreen))
+                gyroForwardedVel = qStepInv.rotate(renderVel)
+            }
+        }
+        if (latestDeviceQuat != null) {
+            lastRenderDeviceQuat = latestDeviceQuat.normalized()
         }
 
         val headSpeed = hypot(kfRx.v.toDouble(), kfRy.v.toDouble()).toFloat()
@@ -570,14 +572,31 @@ class HeadPoseFusion(
             (headSpeed / 0.25f).coerceIn(0f, 1f),
             recentMotionActivity
         )
-        val renderTauSec = 0.020f - 0.015f * moveFactor // 20ms still -> 5ms fast head motion
+        // Critically-damped spring smooth time: 48ms still -> 32ms fast head motion (never 5ms!).
+        val smoothTimeSec = 0.048f - 0.016f * moveFactor
 
         val targetEye: Vec3 = when (state) {
             TrackingState.TRACKING -> {
-                dampToward(gyroForwardedCurrent, predictedScreenEye, dtRender, renderTauSec)
+                val (pos, vel) = smoothDamp3D(
+                    current = gyroForwardedCurrent,
+                    target = predictedScreenEye,
+                    velocity = gyroForwardedVel,
+                    smoothTimeSec = smoothTimeSec,
+                    dtSec = dtRender
+                )
+                renderVel = vel
+                pos
             }
             TrackingState.EDGE_HOLD, TrackingState.OCCLUSION_HOLD -> {
-                dampToward(gyroForwardedCurrent, predictedScreenEye, dtRender, 0.014f)
+                val (pos, vel) = smoothDamp3D(
+                    current = gyroForwardedCurrent,
+                    target = predictedScreenEye,
+                    velocity = gyroForwardedVel,
+                    smoothTimeSec = 0.036f,
+                    dtSec = dtRender
+                )
+                renderVel = vel
+                pos
             }
             TrackingState.REACQUIRING -> {
                 reacquireElapsedSec += dtRender
@@ -586,9 +605,11 @@ class HeadPoseFusion(
                 if (u >= 1f) {
                     state = TrackingState.TRACKING
                 }
+                renderVel = Vec3.ZERO
                 Vec3.lerp(reacquireStartEye, predictedScreenEye, smoothU)
             }
             TrackingState.DEGRADING_TO_DEFAULT -> {
+                renderVel = Vec3.ZERO
                 dampToward(
                     currentRenderedEyeScreen,
                     defaultEyeMeters,
@@ -596,7 +617,10 @@ class HeadPoseFusion(
                     degradeTimeConstantSeconds
                 )
             }
-            TrackingState.MANUAL_PREVIEW -> currentRenderedEyeScreen
+            TrackingState.MANUAL_PREVIEW -> {
+                renderVel = Vec3.ZERO
+                currentRenderedEyeScreen
+            }
         }
 
         currentRenderedEyeScreen = clampSafeEye(targetEye)
@@ -618,7 +642,9 @@ class HeadPoseFusion(
         lastCameraExpNanos = 0L
         lastRenderTimestampNanos = 0L
         lastValidCamQuat = Quat.IDENTITY
+        lastRenderDeviceQuat = null
         currentRenderedEyeScreen = defaultEyeMeters
+        renderVel = Vec3.ZERO
         lastTrackingMode = EyeTrackingMode.BINOCULAR
         lastYawDeg = 0f
         recentMotionActivity = 0f
@@ -653,6 +679,37 @@ class HeadPoseFusion(
     private fun reconstructEyeFromFilters(): Vec3 {
         val z = (1f / kfInvZ.x.coerceIn(1f / 0.90f, 1f / 0.22f))
         return Vec3(kfRx.x * z, kfRy.x * z, z)
+    }
+
+    private fun smoothDamp3D(
+        current: Vec3,
+        target: Vec3,
+        velocity: Vec3,
+        smoothTimeSec: Float,
+        dtSec: Float
+    ): Pair<Vec3, Vec3> {
+        val tau = smoothTimeSec.coerceAtLeast(1e-3f)
+        val omega = 2f / tau
+        val x = omega * dtSec
+        val expFactor = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x)
+
+        val dx = current.x - target.x
+        val dy = current.y - target.y
+        val dz = current.z - target.z
+
+        val tx = (velocity.x + omega * dx) * dtSec
+        val ty = (velocity.y + omega * dy) * dtSec
+        val tz = (velocity.z + omega * dz) * dtSec
+
+        val vx = (velocity.x - omega * tx) * expFactor
+        val vy = (velocity.y - omega * ty) * expFactor
+        val vz = (velocity.z - omega * tz) * expFactor
+
+        val px = target.x + (dx + tx) * expFactor
+        val py = target.y + (dy + ty) * expFactor
+        val pz = target.z + (dz + tz) * expFactor
+
+        return Vec3(px, py, pz) to Vec3(vx, vy, vz)
     }
 
     private fun dampToward(current: Vec3, target: Vec3, dt: Float, tau: Float): Vec3 {

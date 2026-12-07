@@ -160,7 +160,7 @@ class MainActivity : AppCompatActivity() {
                         val nx = ((event.x / v.width.coerceAtLeast(1)) - 0.5f) * 2f
                         val ny = (0.5f - (event.y / v.height.coerceAtLeast(1))) * 2f
                         val z = 0.45f
-                        val maxLat = z * 0.70f // ~±35°
+                        val maxLat = z * 1.05f // ~±46° physical -> ~±56° diorama peek
                         simEyeMeters = Vec3(
                             (nx * maxLat).coerceIn(-maxLat, maxLat),
                             (ny * maxLat).coerceIn(-maxLat, maxLat),
