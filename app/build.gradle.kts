@@ -12,8 +12,8 @@ android {
         applicationId = "com.amazingfish.prizeclaw3d"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.5.0-steady-wide"
+        versionCode = 7
+        versionName = "0.5.1-steady-wide"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
