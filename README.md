@@ -29,6 +29,11 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
 - [x] **v0.5.1（`v0.5.1-steady-wide`：回退陀螺仪死区累积修复与 Gemini PR 审查落盘）**
   - **非 OOSM 回退死区锚定修复**：在 `HeadPoseFusion.kt` 中保持死区内参考四元数锚定，使缓慢连续转动可跨帧累积触发前馈而不丢增量，同时保留 OOSM 分支常规刷新，并补充 `slowContinuousFallbackRotationAccumulatesAcrossDeadband` 回归单测（JVM 24/24 PASS）
   - **仓库审查与自动发布闭环**：主干已落盘标准 `Gemini PR Review` 工作流与 `Release Android APK` 自动打包挂载链路
+- [x] **v0.6.0（`v0.6.0-photo-window`：真实摄影窗口光学 + 真机度量闭环 + 低延迟预测）**
+  - **固定签名与陀螺仪缓冲（Issue #6，PR #8）**：Release APK 改用固定签名证书并在 CI 中校验指纹，此后可直接覆盖升级；`RawGyroRingBuffer` 扩容到 4096 并使用二分查找，覆盖率不足 85% 时退回 game-rotation 增量
+  - **物理正确窗口光学（Issue #7，PR #9）**：默认 `PHYSICAL_WINDOW`，虚拟眼位 = 物理眼位 × 屏幕缩放，修复方形机台侧看时侧壁被夸张拉长；旧版放大透视保留为 `Diorama`，可通过 Optics 按钮 A/B 切换
+  - **真机度量 v2（Issue #6，PR #10）**：HUD 新增 M2P / 分段延迟 / 屏幕像素抖动 / 按实际刷新率判卡顿 / 丢脸率 / 温控 / 机型信息；轨迹包含 `header` / `tel` / `summary`，录制结束后自动弹出分享，方便上传到 Issue
+  - **光子时刻预测与低延迟管线（Issue #7，PR #11）**：运动门控的自适应前瞻把头部平移预测到预计上屏时刻；相机 AE 锁定 ≥30fps；请求最高刷新率；HUD 新增 `Pred` 行
 
 ## 构建与验证
 
@@ -52,6 +57,6 @@ gradle testDebugUnitTest assembleDebug
 
 ## 安装与升级（固定签名）
 
-- GitHub Releases 中的 APK 自 v0.5.2 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`），后续版本可直接覆盖安装升级。
-- v0.5.1 及更早版本由 CI 临时密钥签名，**从这些版本升级到 v0.5.2 时需先卸载一次**，之后不再需要。
+- GitHub Releases 中的 APK 自 v0.6.0 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`），后续版本可直接覆盖安装升级。
+- v0.5.1 及更早版本由 CI 临时密钥签名，**从这些版本升级到 v0.6.0 时需先卸载一次**，之后不再需要。
 - 发布流水线从仓库 Secrets（`APK_SIGNING_KEYSTORE_B64` / `APK_SIGNING_STORE_PASSWORD` / `APK_SIGNING_KEY_ALIAS` / `APK_SIGNING_KEY_PASSWORD`）解码签名密钥，缺失时直接失败，并在发布前用 `apksigner` 校验证书指纹；本地构建未设置 `PRIZECLAW_KEYSTORE_*` 环境变量时仍使用本机默认 debug 密钥。
