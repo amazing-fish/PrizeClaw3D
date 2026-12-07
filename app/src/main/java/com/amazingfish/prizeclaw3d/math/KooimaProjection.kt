@@ -89,6 +89,86 @@ object KooimaProjection {
         )
     }
 
+    /** Legacy v0.5.1 diorama tuning (kept verbatim for [ProjectionMode.DIORAMA_LEGACY] A/B comparison). */
+    const val LEGACY_WINDOW_DEPTH_RATIO: Double = 1.78
+    const val LEGACY_PARALLAX_ANGLE_GAIN_X: Double = 1.65
+    const val LEGACY_PARALLAX_ANGLE_GAIN_Y: Double = 1.40
+    const val LEGACY_MAX_VIRTUAL_ANGLE_DEG: Double = 62.0
+    const val LEGACY_NEAR_VIRTUAL: Double = 0.05
+    const val LEGACY_FAR_VIRTUAL: Double = 25.0
+
+    /** Physical-window eye distance guard (meters); tracker output is normally 0.2–1.0 m. */
+    const val PHYSICAL_MIN_EYE_Z_M: Double = 0.10
+    const val PHYSICAL_MAX_EYE_Z_M: Double = 2.00
+
+    /** Deepest scene geometry behind z = 0 (studio room back wall at z = -2.05); far adds 2x this as margin. */
+    const val SCENE_MAX_DEPTH_VIRTUAL: Double = 2.05
+    const val PHYSICAL_MIN_FAR_VIRTUAL: Double = 40.0
+
+    /**
+     * Single entry point used by the renderer: maps the tracked physical eye to an off-axis camera
+     * according to [mode]. Both modes keep the exact z = 0 zero-parallax lock.
+     */
+    fun computeForMode(
+        mode: ProjectionMode,
+        physicalScreenWidthMeters: Double,
+        physicalScreenHeightMeters: Double,
+        eyePhysicalMeters: Vec3,
+        virtualWidthMeters: Double = DEFAULT_VIRTUAL_WIDTH_M
+    ): OffAxisCameraMatrices = when (mode) {
+        ProjectionMode.PHYSICAL_WINDOW -> computePhysicalWindow(
+            physicalScreenWidthMeters = physicalScreenWidthMeters,
+            physicalScreenHeightMeters = physicalScreenHeightMeters,
+            eyePhysicalMeters = eyePhysicalMeters,
+            virtualWidthMeters = virtualWidthMeters
+        )
+        ProjectionMode.DIORAMA_LEGACY -> computeForDioramaWindow(
+            physicalScreenWidthMeters = physicalScreenWidthMeters,
+            physicalScreenHeightMeters = physicalScreenHeightMeters,
+            eyePhysicalMeters = eyePhysicalMeters,
+            virtualWidthMeters = virtualWidthMeters,
+            windowDepthRatio = LEGACY_WINDOW_DEPTH_RATIO,
+            parallaxAngleGain = LEGACY_PARALLAX_ANGLE_GAIN_X,
+            parallaxAngleGainY = LEGACY_PARALLAX_ANGLE_GAIN_Y,
+            maxVirtualAngleDeg = LEGACY_MAX_VIRTUAL_ANGLE_DEG,
+            nearVirtual = LEGACY_NEAR_VIRTUAL,
+            farVirtual = LEGACY_FAR_VIRTUAL
+        )
+    }
+
+    /**
+     * Physically correct ("real photographic") window: eyeWorld = eyePhysical * S with
+     * S = virtualWidth / physicalWidth, so every ray from the real eye through the glass hits the
+     * same scene point the renderer draws (orthoscopic, no depth/angle amplification).
+     *
+     * With a ~68 mm phone at ~0.45 m the virtual eye sits ~6.6 virtual units in front of z = 0, so
+     * near/far are derived from the eye distance d: near = d / 2 (nothing lives in front of z = 0),
+     * far covers d + full scene depth (and at least [PHYSICAL_MIN_FAR_VIRTUAL]).
+     */
+    fun computePhysicalWindow(
+        physicalScreenWidthMeters: Double,
+        physicalScreenHeightMeters: Double,
+        eyePhysicalMeters: Vec3,
+        virtualWidthMeters: Double = DEFAULT_VIRTUAL_WIDTH_M
+    ): OffAxisCameraMatrices {
+        val aperture = createScreenAperture(
+            physicalWidthMeters = physicalScreenWidthMeters,
+            physicalHeightMeters = physicalScreenHeightMeters,
+            virtualWidthMeters = virtualWidthMeters
+        )
+        val eyePhys = eyePhysicalMeters.toVec3d()
+        val ezPhys = eyePhys.z.coerceIn(PHYSICAL_MIN_EYE_Z_M, PHYSICAL_MAX_EYE_Z_M)
+        val eyeWorld = Vec3d(eyePhys.x, eyePhys.y, ezPhys) * aperture.scaleFactor
+        val d = eyeWorld.z
+        val far = maxOf(PHYSICAL_MIN_FAR_VIRTUAL, d + SCENE_MAX_DEPTH_VIRTUAL * 2.0)
+        return computeGeneral(
+            aperture = aperture,
+            eyeWorld = eyeWorld,
+            nearRequested = d * 0.5,
+            farRequested = far
+        )
+    }
+
     /**
      * Computes generalized off-axis projection from physical eye coordinates (in meters, screen-center frame)
      * using strict 1:1 physical viewing ratio (d / W_s).

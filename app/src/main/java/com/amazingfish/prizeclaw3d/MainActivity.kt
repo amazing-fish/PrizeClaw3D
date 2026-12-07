@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.amazingfish.prizeclaw3d.math.ProjectionMode
 import com.amazingfish.prizeclaw3d.math.Vec3
 import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.render.FilamentRenderer
@@ -51,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRecordTrace: Button
     private lateinit var btnToggleSim: Button
     private lateinit var btnToggleHud: Button
+    private lateinit var btnToggleOptics: Button
 
     private lateinit var trackerController: HeadTrackerController
     private lateinit var filamentRenderer: FilamentRenderer
@@ -150,6 +152,18 @@ class MainActivity : AppCompatActivity() {
                 hudVisible = !hudVisible
                 hudCard.visibility = if (hudVisible) View.VISIBLE else View.GONE
                 btnToggleHud.setText(if (hudVisible) R.string.hud_toggle_hide else R.string.hud_toggle_show)
+            }
+
+            // Optics A/B toggle (Issue #7): physical window (default) <-> legacy diorama, persisted.
+            btnToggleOptics = findViewById(R.id.btnToggleOptics)
+            applyProjectionMode(
+                ProjectionMode.fromPersisted(
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(PREF_PROJECTION_MODE, null)
+                ),
+                persist = false
+            )
+            btnToggleOptics.setOnClickListener {
+                applyProjectionMode(filamentRenderer.projectionMode.next(), persist = true)
             }
 
             // Touch-drag eye simulation on open viewport when Touch Sim mode is active
@@ -271,6 +285,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyProjectionMode(mode: ProjectionMode, persist: Boolean) {
+        filamentRenderer.projectionMode = mode
+        btnToggleOptics.setText(
+            when (mode) {
+                ProjectionMode.PHYSICAL_WINDOW -> R.string.btn_optics_physical
+                ProjectionMode.DIORAMA_LEGACY -> R.string.btn_optics_diorama
+            }
+        )
+        if (persist) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putString(PREF_PROJECTION_MODE, mode.name)
+                .apply()
+        }
+    }
+
     private fun setTouchSimMode(enabled: Boolean) {
         touchSimEnabled = enabled
         if (enabled) {
@@ -324,6 +353,7 @@ class MainActivity : AppCompatActivity() {
             "OFF"
         }
         val traceSuffix = if (lastTraceStatus.isNotEmpty()) "\nTrace  : $lastTraceStatus" else ""
+        val opticsSuffix = "\nOptics : ${filamentRenderer.projectionMode.hudLabel}"
 
         hudText.text = String.format(
             Locale.US,
@@ -354,7 +384,7 @@ class MainActivity : AppCompatActivity() {
             spec.widthMeters * 1000.0,
             spec.heightMeters * 1000.0,
             if (snap.calibratedFromLensIntrinsic) "LENS" else "PHYS",
-            traceSuffix
+            opticsSuffix + traceSuffix
         )
     }
 
@@ -363,5 +393,10 @@ class MainActivity : AppCompatActivity() {
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private companion object {
+        const val PREFS_NAME = "prizeclaw3d_prefs"
+        const val PREF_PROJECTION_MODE = "projection_mode"
     }
 }

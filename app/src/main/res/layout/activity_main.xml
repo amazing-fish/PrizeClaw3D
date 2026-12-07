@@ -131,6 +131,19 @@
             android:textAllCaps="false"
             android:textColor="#F6E9D7"
             android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/btnToggleOptics"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#BB3A332E"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/btn_optics_physical"
+            android:textAllCaps="false"
+            android:textColor="#F6E9D7"
+            android:textSize="10sp" />
     </LinearLayout>
 
     <!-- Bottom tactile miniature arcade control deck (positioned over cabinet skirt, unobstructed plush view) -->
