@@ -545,6 +545,7 @@ class HeadPoseFusion(
         var gyroForwardedCurrent = currentRenderedEyeScreen
         var gyroForwardedVel = renderVel
 
+        var holdLastRenderQuat = false
         if (oosmGyroActive && prevRenderNanos > 0L && renderTimestampNanos > prevRenderNanos) {
             val stepRes = rawGyroBuffer!!.integrateDeltaQuat(prevRenderNanos, renderTimestampNanos)
             if (stepRes.intervalsIntegrated > 0 && stepRes.angleRad > tremorDeadbandRad * 0.5f) {
@@ -561,9 +562,13 @@ class HeadPoseFusion(
                 val qStepInv = stepDq.conjugate()
                 gyroForwardedCurrent = clampSafeEye(qStepInv.rotate(currentRenderedEyeScreen))
                 gyroForwardedVel = qStepInv.rotate(renderVel)
+            } else if (lastRenderDeviceQuat != null) {
+                // Keep reference quaternion anchored inside the deadband so slow continuous
+                // rotation accumulates until crossing the deadband instead of being dropped.
+                holdLastRenderQuat = true
             }
         }
-        if (latestDeviceQuat != null) {
+        if (!holdLastRenderQuat && latestDeviceQuat != null) {
             lastRenderDeviceQuat = latestDeviceQuat.normalized()
         }
 

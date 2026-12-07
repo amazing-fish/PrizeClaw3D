@@ -146,4 +146,45 @@ class HeadPoseFusionTest {
         assertTrue("Reacquisition must blend smoothly without single-frame pop (maxStep=${maxReacquireStepMm}mm)", maxReacquireStepMm < 25f)
         assertTrue("Reacquisition must reach new eye position", prev.distanceTo(newEye) < 0.015f)
     }
+
+    @Test
+    fun slowContinuousFallbackRotationAccumulatesAcrossDeadband() {
+        val fusion = HeadPoseFusion() // non-OOSM fallback path (rawGyroBuffer == null)
+        var tNs = 3_000_000_000L
+        val dtCamNs = 33_333_333L
+        val dtRenderNs = 8_333_333L // 120Hz render
+
+        // Establish steady tracking at (0, 0, 0.45) with identity device orientation.
+        for (i in 0..25) {
+            fusion.onCameraEyeSample(Vec3(0f, 0f, 0.45f), 1.0f, tNs, Quat.IDENTITY)
+            fusion.sampleForRender(tNs, Quat.IDENTITY)
+            tNs += dtCamNs
+        }
+
+        // First move past the initial deadband ramp (-1.0 deg) and let the spring settle.
+        val qStart = Quat.fromAxisAngle(Vec3.UNIT_Y, Math.toRadians(-1.0).toFloat())
+        var startX = 0f
+        for (i in 0 until 10) {
+            tNs += dtRenderNs
+            startX = fusion.sampleForRender(tNs, qStart).eyeScreenMeters.x
+        }
+
+        // Slowly rotate -0.03 deg/frame (< tremorDeadbandRad * 0.5 = 0.035 deg) over 10 frames (-1.0 -> -1.3 deg).
+        // Anchoring lastRenderDeviceQuat inside the deadband lets every 2 frames accumulate 0.06 deg > 0.035 deg
+        // and feed forward immediately instead of dropping every sub-deadband increment.
+        var endX = startX
+        for (k in 1..10) {
+            tNs += dtRenderNs
+            val angleDeg = -1.0 - 0.03 * k
+            val qNow = Quat.fromAxisAngle(Vec3.UNIT_Y, Math.toRadians(angleDeg).toFloat())
+            endX = fusion.sampleForRender(tNs, qNow).eyeScreenMeters.x
+        }
+
+        val expectedDeltaX = (0.45 * (kotlin.math.sin(Math.toRadians(1.3)) - kotlin.math.sin(Math.toRadians(1.0)))).toFloat()
+        val actualDeltaX = endX - startX
+        assertTrue(
+            "Slow continuous fallback rotation must accumulate past deadband and feed forward (>= 80% of ${"%.4f".format(expectedDeltaX)}m), got ${"%.4f".format(actualDeltaX)}m",
+            actualDeltaX >= expectedDeltaX * 0.80f && actualDeltaX <= expectedDeltaX * 1.10f
+        )
+    }
 }
