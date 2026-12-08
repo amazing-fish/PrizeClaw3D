@@ -6,25 +6,29 @@ package com.amazingfish.prizeclaw3d.physics
 class NativeClawPhysics(seed: Int = 2026) {
 
     companion object {
-        const val BODY_COUNT = 9
-        const val PLUSH_COUNT = 4
-        const val OUTPUT_FLOAT_COUNT = 86
+        const val BODY_COUNT = ClawSnapshotLayout.BODY_COUNT
+        const val PLUSH_COUNT = ClawSnapshotLayout.PLUSH_COUNT
+        const val OUTPUT_FLOAT_COUNT = ClawSnapshotLayout.OUTPUT_FLOAT_COUNT
 
-        const val BODY_GANTRY = 0
-        const val BODY_CLAW_HUB = 1
-        const val BODY_PRONG_0 = 2
-        const val BODY_PRONG_1 = 3
-        const val BODY_PRONG_2 = 4
-        const val BODY_PLUSH_0 = 5
-        const val BODY_PLUSH_1 = 6
-        const val BODY_PLUSH_2 = 7
-        const val BODY_PLUSH_3 = 8
+        const val BODY_GANTRY = ClawSnapshotLayout.BODY_GANTRY
+        const val BODY_CLAW_HUB = ClawSnapshotLayout.BODY_CLAW_HUB
+        const val BODY_PRONG_0 = ClawSnapshotLayout.BODY_PRONG_0
+        const val BODY_PRONG_1 = ClawSnapshotLayout.BODY_PRONG_1
+        const val BODY_PRONG_2 = ClawSnapshotLayout.BODY_PRONG_2
+        const val BODY_PLUSH_0 = ClawSnapshotLayout.BODY_PLUSH_0
+        const val BODY_PLUSH_1 = ClawSnapshotLayout.BODY_PLUSH_1
+        const val BODY_PLUSH_2 = ClawSnapshotLayout.BODY_PLUSH_2
+        const val BODY_PLUSH_3 = ClawSnapshotLayout.BODY_PLUSH_3
+        const val BODY_PLUSH_4 = ClawSnapshotLayout.BODY_PLUSH_4
+        const val BODY_PLUSH_5 = ClawSnapshotLayout.BODY_PLUSH_5
 
-        const val HAPTIC_PLUSH_TOUCH = 1 shl 0
-        const val HAPTIC_FLOOR_TOUCH = 1 shl 1
-        const val HAPTIC_GRIP_CLOSE = 1 shl 2
-        const val HAPTIC_GRIP_RELEASE = 1 shl 3
-        const val HAPTIC_WIN = 1 shl 4
+        const val HAPTIC_PLUSH_TOUCH = ClawSnapshotLayout.HAPTIC_PLUSH_TOUCH
+        const val HAPTIC_FLOOR_TOUCH = ClawSnapshotLayout.HAPTIC_FLOOR_TOUCH
+        const val HAPTIC_GRIP_CLOSE = ClawSnapshotLayout.HAPTIC_GRIP_CLOSE
+        const val HAPTIC_GRIP_RELEASE = ClawSnapshotLayout.HAPTIC_GRIP_RELEASE
+        const val HAPTIC_WIN = ClawSnapshotLayout.HAPTIC_WIN
+        const val HAPTIC_ACRYLIC_TOUCH = ClawSnapshotLayout.HAPTIC_ACRYLIC_TOUCH
+        const val HAPTIC_STOP_DESCENT = ClawSnapshotLayout.HAPTIC_STOP_DESCENT
 
         init {
             System.loadLibrary("prizeclaw_physics")
@@ -59,9 +63,19 @@ class NativeClawPhysics(seed: Int = 2026) {
         if (h != 0L) nativeTriggerDrop(h)
     }
 
+    fun triggerStopDescent(): Boolean {
+        val h = nativeHandle
+        return if (h != 0L) nativeTriggerStopDescent(h) else false
+    }
+
     fun resetPlushies(seed: Int) {
         val h = nativeHandle
         if (h != 0L) nativeResetPlushies(h, seed)
+    }
+
+    fun restockWonPlushies(seed: Int): Int {
+        val h = nativeHandle
+        return if (h != 0L) nativeRestockWonPlushies(h, seed) else 0
     }
 
     fun step(dtSeconds: Float): FloatArray {
@@ -72,13 +86,18 @@ class NativeClawPhysics(seed: Int = 2026) {
         return snapshotBuffer
     }
 
-    fun phase(): GamePhase = GamePhase.fromInt(snapshotBuffer[75].toInt())
-    fun cableLength(): Float = snapshotBuffer[76]
-    fun totalAttempts(): Int = snapshotBuffer[77].toInt()
-    fun totalWins(): Int = snapshotBuffer[78].toInt()
-    fun lastWonPlushIndex(): Int = snapshotBuffer[79].toInt()
-    fun hapticBits(): Int = snapshotBuffer[80].toInt()
-    fun motorSpeedNorm(): Float = snapshotBuffer[81]
+    fun phase(): GamePhase = GamePhase.fromInt(snapshotBuffer[ClawSnapshotLayout.IDX_PHASE].toInt())
+    fun cableLength(): Float = snapshotBuffer[ClawSnapshotLayout.IDX_CABLE_LENGTH]
+    fun totalAttempts(): Int = snapshotBuffer[ClawSnapshotLayout.IDX_TOTAL_ATTEMPTS].toInt()
+    fun totalWins(): Int = snapshotBuffer[ClawSnapshotLayout.IDX_TOTAL_WINS].toInt()
+    fun lastWonPlushIndex(): Int = snapshotBuffer[ClawSnapshotLayout.IDX_LAST_WON_PLUSH].toInt()
+    fun hapticBits(): Int = snapshotBuffer[ClawSnapshotLayout.IDX_HAPTIC_BITS].toInt()
+    fun motorSpeedNorm(): Float = snapshotBuffer[ClawSnapshotLayout.IDX_MOTOR_SPEED_NORM]
+    fun contactImpulseNorm(): Float = snapshotBuffer[ClawSnapshotLayout.IDX_CONTACT_IMPULSE_NORM]
+    fun newlyWonPlushMask(): Int = snapshotBuffer[ClawSnapshotLayout.IDX_NEWLY_WON_MASK].toInt()
+    fun playfieldPlushMask(): Int = snapshotBuffer[ClawSnapshotLayout.IDX_PLAYFIELD_MASK].toInt()
+    fun activeGripTorqueNorm(): Float = snapshotBuffer[ClawSnapshotLayout.IDX_GRIP_TORQUE_NORM]
+    fun plushWins(index: Int): Int = snapshotBuffer[ClawSnapshotLayout.plushWinsIndex(index)].toInt()
 
     fun destroy() {
         val h = nativeHandle
@@ -92,6 +111,8 @@ class NativeClawPhysics(seed: Int = 2026) {
     private external fun nativeDestroy(handle: Long)
     private external fun nativeSetJoystick(handle: Long, moveX: Float, moveZ: Float)
     private external fun nativeTriggerDrop(handle: Long)
+    private external fun nativeTriggerStopDescent(handle: Long): Boolean
     private external fun nativeResetPlushies(handle: Long, seed: Int)
+    private external fun nativeRestockWonPlushies(handle: Long, seed: Int): Int
     private external fun nativeStep(handle: Long, dtSeconds: Float, outBuffer: FloatArray)
 }

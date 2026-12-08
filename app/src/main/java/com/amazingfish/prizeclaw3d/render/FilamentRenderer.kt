@@ -8,6 +8,7 @@ import android.view.Surface
 import android.view.SurfaceView
 import com.amazingfish.prizeclaw3d.haptics.ClawHaptics
 import com.amazingfish.prizeclaw3d.math.KooimaProjection
+import com.amazingfish.prizeclaw3d.physics.ClawSnapshotLayout
 import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.physics.SpringBoneSolver
 import com.amazingfish.prizeclaw3d.telemetry.ChoreographerFrameGate
@@ -33,6 +34,7 @@ import com.google.android.filament.Viewport
 import com.google.android.filament.android.DisplayHelper
 import com.google.android.filament.android.UiHelper
 import com.google.android.filament.utils.Utils
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 60fps Filament renderer combining:
@@ -60,7 +62,10 @@ class FilamentRenderer(
         val phase: NativeClawPhysics.GamePhase,
         val totalAttempts: Int,
         val totalWins: Int,
-        val lastWonPlushIndex: Int
+        val lastWonPlushIndex: Int,
+        val playfieldPlushMask: Int = ClawSnapshotLayout.ALL_PLUSH_MASK,
+        val contactImpulseNorm: Float = 0f,
+        val activeGripTorqueNorm: Float = 1f
     )
 
     private val choreographer = Choreographer.getInstance()
@@ -70,6 +75,7 @@ class FilamentRenderer(
     private val physics = NativeClawPhysics(seed = 2026)
     private val springSolver = SpringBoneSolver()
     private val haptics = ClawHaptics(context)
+    private val pendingWonMask = AtomicInteger(0)
 
     private lateinit var engine: Engine
     private lateinit var renderer: Renderer
@@ -93,7 +99,10 @@ class FilamentRenderer(
         phase = NativeClawPhysics.GamePhase.IDLE_OBSERVE,
         totalAttempts = 0,
         totalWins = 0,
-        lastWonPlushIndex = -1
+        lastWonPlushIndex = -1,
+        playfieldPlushMask = ClawSnapshotLayout.ALL_PLUSH_MASK,
+        contactImpulseNorm = 0f,
+        activeGripTorqueNorm = 1f
     )
         private set
 
@@ -161,9 +170,20 @@ class FilamentRenderer(
         physics.triggerDrop()
     }
 
+    fun triggerStopDescent(): Boolean = physics.triggerStopDescent()
+
     fun resetPlushies() {
         physics.resetPlushies((SystemClock.uptimeMillis() and 0xFFFF).toInt())
     }
+
+    fun restockWonPlushies(): Int =
+        physics.restockWonPlushies((SystemClock.uptimeMillis() and 0xFFFF).toInt())
+
+    /**
+     * Atomically drains all plush win bits accumulated across render frames since the last UI tick.
+     * Prevents any win event from being missed between 60/120Hz `doFrame()` and 10Hz UI polling.
+     */
+    fun drainNewlyWonPlushMask(): Int = pendingWonMask.getAndSet(0)
 
     fun setOverrideScreenWidthMm(widthMm: Float?) {
         overrideScreenWidthMm = widthMm
@@ -269,11 +289,19 @@ class FilamentRenderer(
             clawScene.applyPhysicsSnapshot(snapBuf, springSolver)
             haptics.processPhysicsEvents(physics.hapticBits(), physics.motorSpeedNorm())
 
+            val newlyWon = physics.newlyWonPlushMask()
+            if (newlyWon != 0) {
+                pendingWonMask.accumulateAndGet(newlyWon) { acc, mask -> acc or mask }
+            }
+
             gameStatus = GameStatusSnapshot(
                 phase = physics.phase(),
                 totalAttempts = physics.totalAttempts(),
                 totalWins = physics.totalWins(),
-                lastWonPlushIndex = physics.lastWonPlushIndex()
+                lastWonPlushIndex = physics.lastWonPlushIndex(),
+                playfieldPlushMask = physics.playfieldPlushMask(),
+                contactImpulseNorm = physics.contactImpulseNorm(),
+                activeGripTorqueNorm = physics.activeGripTorqueNorm()
             )
 
             // 2. Sample the gyro-predicted physical 3D eye (meters, screen center). Head translation is

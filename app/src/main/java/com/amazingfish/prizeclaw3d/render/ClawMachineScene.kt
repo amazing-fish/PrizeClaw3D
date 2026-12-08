@@ -2,6 +2,7 @@ package com.amazingfish.prizeclaw3d.render
 
 import android.content.res.AssetManager
 import android.opengl.Matrix
+import com.amazingfish.prizeclaw3d.physics.ClawSnapshotLayout
 import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.physics.SpringBoneSolver
 import com.google.android.filament.Colors
@@ -18,6 +19,8 @@ import com.google.android.filament.utils.KTX1Loader
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.acos
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -118,12 +121,12 @@ class ClawMachineScene(
             indirectLight = fallbackIbl
         }
 
-        // Warm 4000K overhead key light casting crisp soft shadows onto plushies & studio floor
+        // Warm 4000K near-overhead key light casting an accurate vertical aiming shadow directly below the claw
         val keyLight = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(1.0f, 0.94f, 0.85f)
             .intensity(98_000f)
-            .direction(0.24f, -0.88f, -0.41f)
+            .direction(0.10f, -0.98f, -0.14f)
             .castShadows(true)
             .shadowOptions(
                 LightManager.ShadowOptions().apply {
@@ -176,10 +179,11 @@ class ClawMachineScene(
         )
 
         // 2. Cozy Warm Pastel Studio Room Backdrop behind the floor-standing cabinet
+        // Softened low-contrast lines keep parallax depth grounded without artificial long-tunnel stripes.
         val studioRoomMi = depthGridMat.createInstance().apply {
             setParameter("baseColor", Colors.RgbType.SRGB, 0.92f, 0.88f, 0.83f)
-            setParameter("majorLineColor", Colors.RgbType.SRGB, 0.82f, 0.77f, 0.72f)
-            setParameter("minorLineColor", Colors.RgbType.SRGB, 0.89f, 0.85f, 0.80f)
+            setParameter("majorLineColor", Colors.RgbType.SRGB, 0.89f, 0.85f, 0.80f)
+            setParameter("minorLineColor", Colors.RgbType.SRGB, 0.91f, 0.87f, 0.82f)
             setParameter("majorSpacing", 0.30f)
             setParameter("minorSpacing", 0.15f)
             setParameter("boxDepth", 2.05f)
@@ -598,80 +602,133 @@ class ClawMachineScene(
         val cheekMi = createPlushMat(0.95f, 0.68f, 0.68f, sheen = 0.35f, roughness = 0.90f, ao = 0.10f)
         val creamBellyMi = createPlushMat(0.97f, 0.94f, 0.89f, sheen = 0.55f, roughness = 0.92f, ao = 0.20f)
 
-        // Body 5 (Plush 0): Mochi Cat (0.75x Dusty Rose Round Ball + Spring Bone Cat Ears)
+        // Body 5 (Plush 0): Mochi Cat (Dusty Rose Round Ball + Spring Bone Cat Ears)
         run {
             val root = createDynamicRoot()
             bodyRootEntities[NativeClawPhysics.BODY_PLUSH_0] = root
             val roseMi = createPlushMat(0.87f, 0.60f, 0.59f, sheen = 0.62f, roughness = 0.91f, ao = 0.28f)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.085f, 0.070f, 0.085f), roseMi, identityMatrix())
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.055f, 0.042f, 0.027f), creamBellyMi, translationMatrix(0f, -0.016f, 0.066f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0085f, 0.0085f, 0.0085f, 10, 14), eyeMi, translationMatrix(-0.028f, 0.018f, 0.078f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0085f, 0.0085f, 0.0085f, 10, 14), eyeMi, translationMatrix(+0.028f, 0.018f, 0.078f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.012f, 0.0075f, 0.006f, 8, 12), cheekMi, translationMatrix(-0.043f, 0.004f, 0.073f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.012f, 0.0075f, 0.006f, 8, 12), cheekMi, translationMatrix(+0.043f, 0.004f, 0.073f))
-            val earL = addSpringChild(root, 0, floatArrayOf(-0.039f, 0.064f, 0.011f), floatArrayOf(0f, 0f, 18f), 0.75f,
-                MeshBuilder.createEllipsoid(engine, 0.017f, 0.026f, 0.014f, 10, 14), roseMi)
-            val earR = addSpringChild(root, 0, floatArrayOf(+0.039f, 0.064f, 0.011f), floatArrayOf(0f, 0f, -18f), 0.75f,
-                MeshBuilder.createEllipsoid(engine, 0.017f, 0.026f, 0.014f, 10, 14), roseMi)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.080f, 0.065f, 0.080f), roseMi, identityMatrix())
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.052f, 0.040f, 0.026f), creamBellyMi, translationMatrix(0f, -0.015f, 0.062f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.008f, 0.008f, 0.008f, 10, 14), eyeMi, translationMatrix(-0.026f, 0.017f, 0.073f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.008f, 0.008f, 0.008f, 10, 14), eyeMi, translationMatrix(+0.026f, 0.017f, 0.073f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.011f, 0.007f, 0.006f, 8, 12), cheekMi, translationMatrix(-0.040f, 0.004f, 0.068f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.011f, 0.007f, 0.006f, 8, 12), cheekMi, translationMatrix(+0.040f, 0.004f, 0.068f))
+            val earL = addSpringChild(root, 0, floatArrayOf(-0.037f, 0.056f, 0.010f), floatArrayOf(0f, 0f, 18f), 0.75f,
+                MeshBuilder.createEllipsoid(engine, 0.015f, 0.023f, 0.013f, 10, 14), roseMi)
+            val earR = addSpringChild(root, 0, floatArrayOf(+0.037f, 0.056f, 0.010f), floatArrayOf(0f, 0f, -18f), 0.75f,
+                MeshBuilder.createEllipsoid(engine, 0.015f, 0.023f, 0.013f, 10, 14), roseMi)
             tm.getInstance(earL); tm.getInstance(earR)
         }
 
-        // Body 6 (Plush 1): Lop-Ear Bunny (0.75x Warm Honey + Narrow Neck + Long Sage Spring Bone Ears)
+        // Body 6 (Plush 1): Lop-Ear Bunny (Warm Honey + Narrow Neck + Long Sage Spring Bone Ears)
         run {
             val root = createDynamicRoot()
             bodyRootEntities[NativeClawPhysics.BODY_PLUSH_1] = root
             val honeyMi = createPlushMat(0.93f, 0.78f, 0.50f, sheen = 0.65f, roughness = 0.91f, ao = 0.28f)
             val sageEarMi = createPlushMat(0.62f, 0.77f, 0.65f, sheen = 0.58f, roughness = 0.92f, ao = 0.24f)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.052f, 0.057f, 0.051f), honeyMi, translationMatrix(0f, -0.041f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.034f, 0.036f, 0.020f), creamBellyMi, translationMatrix(0f, -0.041f, 0.041f))
-            addDynamicChild(root, MeshBuilder.createCylinder(engine, 0.026f, 0.032f, 16), honeyMi, translationMatrix(0f, 0.019f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.047f, 0.047f, 0.047f), honeyMi, translationMatrix(0f, 0.065f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(-0.018f, 0.072f, 0.042f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(+0.018f, 0.072f, 0.042f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.009f, 0.006f, 0.006f, 8, 12), cheekMi, translationMatrix(0f, 0.062f, 0.046f))
-            addSpringChild(root, 1, floatArrayOf(-0.054f, 0.045f, -0.008f), floatArrayOf(0f, 0f, 28f), 1.35f,
-                MeshBuilder.createEllipsoid(engine, 0.020f, 0.062f, 0.017f, 12, 16), sageEarMi)
-            addSpringChild(root, 1, floatArrayOf(+0.054f, 0.045f, -0.008f), floatArrayOf(0f, 0f, -28f), 1.35f,
-                MeshBuilder.createEllipsoid(engine, 0.020f, 0.062f, 0.017f, 12, 16), sageEarMi)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.056f, 0.040f, 0.054f), honeyMi, translationMatrix(0f, -0.018f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.035f, 0.027f, 0.018f), creamBellyMi, translationMatrix(0f, -0.018f, 0.042f))
+            addDynamicChild(root, MeshBuilder.createCylinder(engine, 0.024f, 0.020f, 16), honeyMi, translationMatrix(0f, 0.015f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.033f, 0.033f, 0.033f), honeyMi, translationMatrix(0f, 0.036f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0065f, 0.0065f, 0.0065f, 10, 14), eyeMi, translationMatrix(-0.013f, 0.041f, 0.029f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0065f, 0.0065f, 0.0065f, 10, 14), eyeMi, translationMatrix(+0.013f, 0.041f, 0.029f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.005f, 0.005f, 8, 12), cheekMi, translationMatrix(0f, 0.034f, 0.032f))
+            addSpringChild(root, 1, floatArrayOf(-0.042f, 0.018f, -0.004f), floatArrayOf(0f, 0f, 26f), 1.35f,
+                MeshBuilder.createEllipsoid(engine, 0.016f, 0.043f, 0.014f, 12, 16), sageEarMi)
+            addSpringChild(root, 1, floatArrayOf(+0.042f, 0.018f, -0.004f), floatArrayOf(0f, 0f, -26f), 1.35f,
+                MeshBuilder.createEllipsoid(engine, 0.016f, 0.043f, 0.014f, 12, 16), sageEarMi)
         }
 
-        // Body 7 (Plush 2): Chubby Bear (0.75x Oat Milk + Terracotta Scarf + 4 Stubby Limbs)
+        // Body 7 (Plush 2): Chubby Bear (Oat Milk + Terracotta Scarf + 4 Stubby Limbs)
         run {
             val root = createDynamicRoot()
             bodyRootEntities[NativeClawPhysics.BODY_PLUSH_2] = root
             val oatMi = createPlushMat(0.88f, 0.82f, 0.72f, sheen = 0.58f, roughness = 0.92f, ao = 0.30f)
             val scarfMi = createPlushMat(0.84f, 0.51f, 0.45f, sheen = 0.45f, roughness = 0.88f, ao = 0.22f)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.058f, 0.065f, 0.057f), oatMi, translationMatrix(0f, -0.024f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.051f, 0.051f, 0.051f), oatMi, translationMatrix(0f, 0.062f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.024f, 0.018f, 0.018f), creamBellyMi, translationMatrix(0f, 0.053f, 0.042f))
-            addDynamicChild(root, MeshBuilder.createCylinder(engine, 0.044f, 0.018f, 20), scarfMi, translationMatrix(0f, 0.020f, 0f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(-0.020f, 0.070f, 0.045f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(+0.020f, 0.070f, 0.045f))
-            val armL = FloatArray(16).apply { Matrix.setIdentityM(this, 0); Matrix.translateM(this, 0, -0.063f, 0.002f, 0.014f); Matrix.rotateM(this, 0, 52f, 0f, 0f, 1f) }
-            val armR = FloatArray(16).apply { Matrix.setIdentityM(this, 0); Matrix.translateM(this, 0, +0.063f, 0.002f, 0.014f); Matrix.rotateM(this, 0, -52f, 0f, 0f, 1f) }
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.021f, 0.038f, 0.021f, 10, 14), oatMi, armL)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.021f, 0.038f, 0.021f, 10, 14), oatMi, armR)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.022f, 0.033f, 0.024f, 10, 14), oatMi, translationMatrix(-0.033f, -0.081f, 0.019f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.022f, 0.033f, 0.024f, 10, 14), oatMi, translationMatrix(+0.033f, -0.081f, 0.019f))
-            addSpringChild(root, 2, floatArrayOf(-0.039f, 0.102f, 0f), floatArrayOf(0f, 0f, 0f), 0.65f,
-                MeshBuilder.createEllipsoid(engine, 0.018f, 0.018f, 0.014f, 10, 14), oatMi)
-            addSpringChild(root, 2, floatArrayOf(+0.039f, 0.102f, 0f), floatArrayOf(0f, 0f, 0f), 0.65f,
-                MeshBuilder.createEllipsoid(engine, 0.018f, 0.018f, 0.014f, 10, 14), oatMi)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.058f, 0.042f, 0.056f), oatMi, translationMatrix(0f, -0.018f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.034f, 0.034f, 0.034f), oatMi, translationMatrix(0f, 0.036f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.018f, 0.014f, 0.014f), creamBellyMi, translationMatrix(0f, 0.031f, 0.028f))
+            addDynamicChild(root, MeshBuilder.createCylinder(engine, 0.036f, 0.014f, 20), scarfMi, translationMatrix(0f, 0.012f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0065f, 0.0065f, 0.0065f, 10, 14), eyeMi, translationMatrix(-0.014f, 0.042f, 0.030f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0065f, 0.0065f, 0.0065f, 10, 14), eyeMi, translationMatrix(+0.014f, 0.042f, 0.030f))
+            val armL = FloatArray(16).apply { Matrix.setIdentityM(this, 0); Matrix.translateM(this, 0, -0.055f, -0.002f, 0.012f); Matrix.rotateM(this, 0, 52f, 0f, 0f, 1f) }
+            val armR = FloatArray(16).apply { Matrix.setIdentityM(this, 0); Matrix.translateM(this, 0, +0.055f, -0.002f, 0.012f); Matrix.rotateM(this, 0, -52f, 0f, 0f, 1f) }
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.017f, 0.031f, 0.017f, 10, 14), oatMi, armL)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.017f, 0.031f, 0.017f, 10, 14), oatMi, armR)
+            val legL = FloatArray(16).apply { Matrix.setIdentityM(this, 0); Matrix.translateM(this, 0, -0.029f, -0.044f, 0.025f); Matrix.rotateM(this, 0, 70f, 1f, 0f, 0f) }
+            val legR = FloatArray(16).apply { Matrix.setIdentityM(this, 0); Matrix.translateM(this, 0, +0.029f, -0.044f, 0.025f); Matrix.rotateM(this, 0, 70f, 1f, 0f, 0f) }
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.018f, 0.030f, 0.018f, 10, 14), oatMi, legL)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.018f, 0.030f, 0.018f, 10, 14), oatMi, legR)
+            addSpringChild(root, 2, floatArrayOf(-0.026f, 0.064f, 0f), floatArrayOf(0f, 0f, 0f), 0.65f,
+                MeshBuilder.createEllipsoid(engine, 0.014f, 0.014f, 0.011f, 10, 14), oatMi)
+            addSpringChild(root, 2, floatArrayOf(+0.026f, 0.064f, 0f), floatArrayOf(0f, 0f, 0f), 0.65f,
+                MeshBuilder.createEllipsoid(engine, 0.014f, 0.014f, 0.011f, 10, 14), oatMi)
         }
 
-        // Body 8 (Plush 3): Flat Pancake Whale (0.75x Misty Slate-Blue + Spring Bone Tail Fin)
+        // Body 8 (Plush 3): Flat Pancake Whale (Misty Slate-Blue + Spring Bone Tail Fin)
         run {
             val root = createDynamicRoot()
             bodyRootEntities[NativeClawPhysics.BODY_PLUSH_3] = root
             val whaleMi = createPlushMat(0.58f, 0.72f, 0.83f, sheen = 0.56f, roughness = 0.88f, ao = 0.25f)
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.122f, 0.028f, 0.104f), whaleMi, identityMatrix())
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.100f, 0.016f, 0.084f), creamBellyMi, translationMatrix(0f, -0.013f, 0.006f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(-0.058f, 0.006f, 0.083f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(+0.058f, 0.006f, 0.083f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.011f, 0.0055f, 0.006f, 8, 12), cheekMi, translationMatrix(-0.072f, -0.002f, 0.072f))
-            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.011f, 0.0055f, 0.006f, 8, 12), cheekMi, translationMatrix(+0.072f, -0.002f, 0.072f))
-            addSpringChild(root, 3, floatArrayOf(0f, 0.008f, -0.114f), floatArrayOf(12f, 0f, 0f), 1.25f,
-                MeshBuilder.createEllipsoid(engine, 0.051f, 0.012f, 0.038f, 10, 14), whaleMi)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.128f, 0.028f, 0.105f), whaleMi, identityMatrix())
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.104f, 0.016f, 0.085f), creamBellyMi, translationMatrix(0f, -0.013f, 0.006f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(-0.060f, 0.006f, 0.084f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0075f, 0.0075f, 0.0075f, 10, 14), eyeMi, translationMatrix(+0.060f, 0.006f, 0.084f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.011f, 0.0055f, 0.006f, 8, 12), cheekMi, translationMatrix(-0.075f, -0.002f, 0.073f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.011f, 0.0055f, 0.006f, 8, 12), cheekMi, translationMatrix(+0.075f, -0.002f, 0.073f))
+            addSpringChild(root, 3, floatArrayOf(0f, 0.006f, -0.114f), floatArrayOf(12f, 0f, 0f), 1.25f,
+                MeshBuilder.createEllipsoid(engine, 0.050f, 0.012f, 0.038f, 10, 14), whaleMi)
+        }
+
+        // Body 9 (Plush 4): Shiba Loaf (Warm Caramel-Tan Sitting Dog + Cream Belly + Curled Spring Tail & Ears)
+        run {
+            val root = createDynamicRoot()
+            bodyRootEntities[NativeClawPhysics.BODY_PLUSH_4] = root
+            val shibaTanMi = createPlushMat(0.86f, 0.64f, 0.39f, sheen = 0.58f, roughness = 0.90f, ao = 0.26f)
+            val collarMi = createPlushMat(0.45f, 0.66f, 0.56f, sheen = 0.42f, roughness = 0.86f, ao = 0.18f)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.055f, 0.040f, 0.058f), shibaTanMi, translationMatrix(0f, -0.016f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.038f, 0.028f, 0.022f), creamBellyMi, translationMatrix(0f, -0.018f, 0.042f))
+            addDynamicChild(root, MeshBuilder.createCylinder(engine, 0.032f, 0.011f, 18), collarMi, translationMatrix(0f, 0.010f, 0.004f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.033f, 0.033f, 0.033f), shibaTanMi, translationMatrix(0f, 0.032f, 0.010f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.021f, 0.015f, 0.016f), creamBellyMi, translationMatrix(0f, 0.025f, 0.034f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.006f, 0.0045f, 0.005f, 8, 10), eyeMi, translationMatrix(0f, 0.029f, 0.047f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.006f, 0.006f, 0.006f, 10, 14), eyeMi, translationMatrix(-0.013f, 0.037f, 0.038f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.006f, 0.006f, 0.006f, 10, 14), eyeMi, translationMatrix(+0.013f, 0.037f, 0.038f))
+            addSpringChild(root, 4, floatArrayOf(0f, -0.015f, -0.054f), floatArrayOf(35f, 0f, 0f), 1.15f,
+                MeshBuilder.createEllipsoid(engine, 0.015f, 0.030f, 0.015f, 10, 14), shibaTanMi)
+            addSpringChild(root, 4, floatArrayOf(-0.022f, 0.060f, 0.006f), floatArrayOf(0f, 0f, 14f), 0.85f,
+                MeshBuilder.createEllipsoid(engine, 0.010f, 0.017f, 0.009f, 10, 14), shibaTanMi)
+            addSpringChild(root, 4, floatArrayOf(+0.022f, 0.060f, 0.006f), floatArrayOf(0f, 0f, -14f), 0.85f,
+                MeshBuilder.createEllipsoid(engine, 0.010f, 0.017f, 0.009f, 10, 14), shibaTanMi)
+        }
+
+        // Body 10 (Plush 5): Octo Star (Soft Lavender-Coral Domed Head + 4 Splayed Tentacles + Spring Crown)
+        run {
+            val root = createDynamicRoot()
+            bodyRootEntities[NativeClawPhysics.BODY_PLUSH_5] = root
+            val octoMi = createPlushMat(0.75f, 0.62f, 0.84f, sheen = 0.64f, roughness = 0.89f, ao = 0.24f)
+            val tentacleMi = createPlushMat(0.88f, 0.69f, 0.78f, sheen = 0.48f, roughness = 0.86f, ao = 0.22f)
+            val starGoldMi = createPlushMat(0.95f, 0.83f, 0.45f, sheen = 0.50f, roughness = 0.85f, ao = 0.16f)
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.056f, 0.044f, 0.056f), octoMi, translationMatrix(0f, 0.014f, 0f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.007f, 0.007f, 0.007f, 10, 14), eyeMi, translationMatrix(-0.020f, 0.018f, 0.051f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.007f, 0.007f, 0.007f, 10, 14), eyeMi, translationMatrix(+0.020f, 0.018f, 0.051f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0095f, 0.006f, 0.005f, 8, 12), cheekMi, translationMatrix(-0.031f, 0.008f, 0.046f))
+            addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.0095f, 0.006f, 0.005f, 8, 12), cheekMi, translationMatrix(+0.031f, 0.008f, 0.046f))
+            val tentAngles = floatArrayOf(45f, 135f, 225f, 315f)
+            for (deg in tentAngles) {
+                val rad = Math.toRadians(deg.toDouble()).toFloat()
+                val cx = cos(rad) * 0.046f
+                val cz = sin(rad) * 0.046f
+                val mat = FloatArray(16).apply {
+                    Matrix.setIdentityM(this, 0)
+                    Matrix.translateM(this, 0, cx, -0.020f, cz)
+                    Matrix.rotateM(this, 0, -deg, 0f, 1f, 0f)
+                    Matrix.rotateM(this, 0, 74f, 0f, 0f, 1f)
+                }
+                addDynamicChild(root, MeshBuilder.createEllipsoid(engine, 0.016f, 0.033f, 0.016f, 10, 14), tentacleMi, mat)
+            }
+            addSpringChild(root, 5, floatArrayOf(0f, 0.057f, 0f), floatArrayOf(0f, 0f, 0f), 1.10f,
+                MeshBuilder.createEllipsoid(engine, 0.018f, 0.014f, 0.018f, 10, 14), starGoldMi)
         }
     }
 
@@ -679,8 +736,8 @@ class ClawMachineScene(
         val tm = engine.transformManager
         tm.openLocalTransformTransaction()
 
-        for (i in 0 until NativeClawPhysics.BODY_COUNT) {
-            val base = i * 7
+        for (i in 0 until ClawSnapshotLayout.BODY_COUNT) {
+            val base = ClawSnapshotLayout.poseOffsetFor(i)
             composePoseMatrix(
                 snapshotBuffer[base],
                 snapshotBuffer[base + 1],
