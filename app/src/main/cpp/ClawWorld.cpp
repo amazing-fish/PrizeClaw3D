@@ -305,7 +305,7 @@ struct ClawWorld::Impl {
     float directTargetZ = CabinetDims::HOME_Z;
 
     static constexpr float kMinCableLen = 0.08f;
-    static constexpr float kMaxCableLen = 0.44f;
+    static constexpr float kMaxCableLen = 0.45f;
     static constexpr float kOpenAngleRad = 0.70f;    // +40 deg wide open
     static constexpr float kClosedAngleRad = -0.20f; // -11.5 deg grip closure
 
@@ -621,10 +621,10 @@ struct ClawWorld::Impl {
         std::uniform_real_distribution<float> jitter(-0.018f, 0.018f);
         const float y = CabinetDims::FLOOR_Y + 0.13f;
         switch (idx) {
-            case 0: return JPH::RVec3(0.08f + jitter(rng), y, -0.44f + jitter(rng));   // Mochi front-center-right
-            case 1: return JPH::RVec3(0.03f + jitter(rng), y + 0.02f, -0.68f + jitter(rng)); // Bunny rear-center (occluded peek!)
-            case 2: return JPH::RVec3(-0.17f + jitter(rng), y + 0.02f, -0.66f + jitter(rng)); // Bear rear-left
-            default: return JPH::RVec3(0.18f + jitter(rng), y - 0.03f, -0.68f + jitter(rng)); // Whale rear-right
+            case 0: return JPH::RVec3(0.10f + jitter(rng), y, -0.44f + jitter(rng));         // Mochi front-center-right
+            case 1: return JPH::RVec3(0.03f + jitter(rng), y + 0.02f, -0.72f + jitter(rng)); // Bunny rear-center (occluded peek!)
+            case 2: return JPH::RVec3(-0.18f + jitter(rng), y + 0.02f, -0.70f + jitter(rng));// Bear rear-left
+            default: return JPH::RVec3(0.18f + jitter(rng), y - 0.03f, -0.70f + jitter(rng));// Whale rear-right
         }
     }
 
@@ -973,7 +973,8 @@ void ClawWorld::stepFixed() {
             if (speed > mHealth.maxBodySpeed) mHealth.maxBodySpeed = speed;
             if (speed > 25.0f) mHealth.blowupViolations++;
             // Check strict containment inside compact cabinet shell
-            if (px < -0.40f || px > 0.40f || pz < CabinetDims::MIN_Z - 0.08f || pz > CabinetDims::MAX_Z + 0.08f ||
+            const float halfOuterW = CabinetDims::WIDTH * 0.5f + 0.08f;
+            if (px < -halfOuterW || px > halfOuterW || pz < CabinetDims::MIN_Z - 0.08f || pz > CabinetDims::MAX_Z + 0.08f ||
                 py < CabinetDims::TRAY_Y - 0.12f || py > CabinetDims::CEIL_Y + 0.12f) {
                 mHealth.tunnelingViolations++;
             }

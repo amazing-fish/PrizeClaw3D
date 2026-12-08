@@ -8,7 +8,6 @@ import android.view.Surface
 import android.view.SurfaceView
 import com.amazingfish.prizeclaw3d.haptics.ClawHaptics
 import com.amazingfish.prizeclaw3d.math.KooimaProjection
-import com.amazingfish.prizeclaw3d.math.ProjectionMode
 import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.physics.SpringBoneSolver
 import com.amazingfish.prizeclaw3d.telemetry.ChoreographerFrameGate
@@ -100,10 +99,6 @@ class FilamentRenderer(
 
     @Volatile
     private var overrideScreenWidthMm: Float? = null
-
-    /** Optical projection style; written from the UI thread, read every frame. */
-    @Volatile
-    var projectionMode: ProjectionMode = ProjectionMode.DEFAULT
 
     fun init() {
         engine = Engine.create()
@@ -292,11 +287,8 @@ class FilamentRenderer(
             val photonLeadNanos = (frameTimeNanos + 2L * vsyncNanos - System.nanoTime()).coerceAtLeast(0L)
             val fused = trackerController.sampleEyeForRender(nowNanos, photonLeadNanos)
 
-            // 3. Compute exact Robert Kooima off-axis projection for the selected optical style.
-            // PHYSICAL_WINDOW (default): virtual eye = physical eye * aperture scale (orthoscopic, Issue #7).
-            // DIORAMA_LEGACY: v0.5.1 amplified diorama eye, kept for on-device A/B. Both lock z = 0 exactly.
-            val matrices = KooimaProjection.computeForMode(
-                mode = projectionMode,
+            // 3. Compute exact Robert Kooima 1:1 physical-window off-axis projection (orthoscopic, z = 0 locked).
+            val matrices = KooimaProjection.computePhysicalWindow(
                 physicalScreenWidthMeters = screenSpec.widthMeters,
                 physicalScreenHeightMeters = screenSpec.heightMeters,
                 eyePhysicalMeters = fused.eyeScreenMeters

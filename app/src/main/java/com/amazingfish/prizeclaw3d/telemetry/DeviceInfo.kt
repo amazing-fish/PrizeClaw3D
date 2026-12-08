@@ -46,7 +46,8 @@ data class DeviceInfo(
     val zoomRatio: Float = 1.0f,
     val vioKfx: Float = 1.0f,
     val vioKfy: Float = 1.0f,
-    val vioLagMs: Float = 0.0f
+    val vioLagMs: Float = 0.0f,
+    val optics: String = "PHYSICAL_WINDOW"
 ) {
     fun toHeaderJson(schema: String = "prizeclaw-trace/2"): String {
         fun f(v: Float, d: Int = 2) = if (v.isFinite()) String.format(Locale.US, "%.${d}f", v) else "null"
@@ -55,6 +56,7 @@ data class DeviceInfo(
         val sb = StringBuilder(1024)
         sb.append("{\"type\":\"header\",\"schema\":").append(q(schema))
         sb.append(",\"app\":").append(q(appVersionName))
+        sb.append(",\"optics\":").append(q(optics))
         sb.append(",\"mfr\":").append(q(manufacturer))
         sb.append(",\"model\":").append(q(model))
         sb.append(",\"device\":").append(q(device))

@@ -108,6 +108,7 @@ class VioCameraSelfCalibratorTest {
         }
 
         val snap = cal.snapshot()
+        assertEquals(snap.kfx, snap.kfy, 0f)
         assertTrue("Expected kfx in [1.25, 1.41], got ${snap.kfx}", snap.kfx in 1.25f..1.41f)
         assertTrue("Expected kfy in [1.25, 1.41], got ${snap.kfy}", snap.kfy in 1.25f..1.41f)
         assertEquals(-30f, snap.lagOffsetMs, 0.01f)
@@ -166,6 +167,7 @@ class VioCameraSelfCalibratorTest {
         }
 
         val snap = cal.snapshot()
+        assertEquals(snap.kfx, snap.kfy, 0f)
         assertEquals(1.0f, snap.kfx, 0.03f)
         assertEquals(1.0f, snap.kfy, 0.03f)
         assertEquals(0.0f, snap.lagOffsetMs, 0.01f)
@@ -210,9 +212,70 @@ class VioCameraSelfCalibratorTest {
         }
 
         val snap = cal.snapshot()
+        assertEquals(snap.kfx, snap.kfy, 0f)
         assertEquals(1.0f, snap.kfx, 0f)
         assertEquals(1.0f, snap.kfy, 0f)
         assertEquals(0.0f, snap.lagOffsetMs, 0f)
         assertEquals(0, snap.sampleCount)
+    }
+
+    @Test
+    fun ignoresMicroTremorDuringLargeHeadTranslation() {
+        val cal = VioCameraSelfCalibrator()
+        val gyro = RawGyroRingBuffer(capacity = 4096)
+        val nominal = CameraIntrinsics(
+            fx = 540f,
+            fy = 540f,
+            cx = 240f,
+            cy = 320f,
+            imageWidthPx = 480,
+            imageHeightPx = 640,
+            calibratedFromLensIntrinsic = false
+        )
+
+        val t0Ns = 40_000_000_000L
+        val totalNs = 4_500_000_000L
+        // Hand tremor ~0.025 rad (~1.4 deg) while user sweeps head ±180 mm at 0.35 m.
+        fun tremorQuatAt(tNs: Long): Quat {
+            val s = ((tNs - t0Ns) * 1e-9).coerceAtLeast(0.0)
+            val rx = (0.024 * sin(6.5 * s)).toFloat()
+            val ry = (0.026 * cos(5.2 * s)).toFloat()
+            return (Quat.fromAxisAngle(Vec3.UNIT_Y, ry) * Quat.fromAxisAngle(Vec3.UNIT_X, rx)).normalized()
+        }
+
+        var qPrev = tremorQuatAt(t0Ns)
+        var tG = t0Ns + 5_000_000L
+        while (tG <= t0Ns + totalNs + 100_000_000L) {
+            val qCur = tremorQuatAt(tG)
+            val rv = quatToRotVec((qPrev.conjugate() * qCur).normalized())
+            gyro.push(tG, rv.x / 0.005f, rv.y / 0.005f, rv.z / 0.005f)
+            qPrev = qCur
+            tG += 5_000_000L
+        }
+
+        var tExp = t0Ns + 200_000_000L
+        while (tExp <= t0Ns + totalNs) {
+            val s = (tExp - t0Ns) * 1e-9
+            val worldEye = Vec3((0.18 * sin(3.0 * s)).toFloat(), (0.09 * cos(2.3 * s)).toFloat(), 0.35f)
+            val eyeInScreen = tremorQuatAt(tExp).conjugate().rotate(worldEye)
+            val obs = makeFakeObsFromEye(eyeInScreen, nominal)
+            cal.onObservation(
+                expBootNanos = tExp,
+                rawObs = obs,
+                nominalIntrinsics = nominal,
+                imageHorizontallyMirrored = false,
+                pitchDeg = 0f,
+                yawDeg = 0f,
+                rawGyroBuffer = gyro
+            )
+            tExp += 100_000_000L
+        }
+
+        val snap = cal.snapshot()
+        assertEquals(0, snap.sampleCount)
+        assertEquals(snap.kfx, snap.kfy, 0f)
+        assertEquals(1.0f, snap.kfx, 0f)
+        assertEquals(1.0f, snap.kfy, 0f)
+        assertEquals(0.0f, snap.lagOffsetMs, 0f)
     }
 }

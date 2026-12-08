@@ -312,7 +312,7 @@ class HeadPoseFusion(
     // Depth-scaled angular visual correction limits (gyro forwarding stays 100% uncapped).
     private val maxHealthyVisualRaySpeedRadPerSec = 2.8f
     private val maxStationaryDegradedVisualRaySpeedRadPerSec = 2.20f
-    private val maxHandheldDegradedVisualRaySpeedRadPerSec = 0.38f
+    private val maxHandheldDegradedVisualRaySpeedRadPerSec = 0.32f
     private val stationaryDegradedVisualTauFloorSec = 0.032f
     private val handheldDegradedVisualTauFloorSec = 0.065f
     private val recoveryDampDurationSec = 0.85f

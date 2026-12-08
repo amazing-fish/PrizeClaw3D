@@ -20,7 +20,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.amazingfish.prizeclaw3d.math.ProjectionMode
 import com.amazingfish.prizeclaw3d.math.Vec3
 import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.render.FilamentRenderer
@@ -52,7 +51,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRecordTrace: Button
     private lateinit var btnToggleSim: Button
     private lateinit var btnToggleHud: Button
-    private lateinit var btnToggleOptics: Button
     private lateinit var btnToggleDelegate: Button
 
     private lateinit var trackerController: HeadTrackerController
@@ -168,26 +166,13 @@ class MainActivity : AppCompatActivity() {
                 btnToggleHud.setText(if (hudVisible) R.string.hud_toggle_hide else R.string.hud_toggle_show)
             }
 
-            // Optics A/B toggle (Issue #7): physical window (default) <-> legacy diorama, persisted.
-            btnToggleOptics = findViewById(R.id.btnToggleOptics)
-            applyProjectionMode(
-                ProjectionMode.fromPersisted(
-                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(PREF_PROJECTION_MODE, null)
-                ),
-                persist = false
-            )
-            btnToggleOptics.setOnClickListener {
-                applyProjectionMode(filamentRenderer.projectionMode.next(), persist = true)
-            }
-
             // MediaPipe GPU/CPU delegate toggle (Issue #15): always start on faster GPU; session-only A/B toggle.
             btnToggleDelegate = findViewById(R.id.btnToggleDelegate)
             applyPreferredDelegate(
-                com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate.GPU,
-                persist = false
+                com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate.GPU
             )
             btnToggleDelegate.setOnClickListener {
-                applyPreferredDelegate(trackerController.preferredDelegate().next(), persist = false)
+                applyPreferredDelegate(trackerController.preferredDelegate().next())
             }
 
             // Touch-drag eye simulation on open viewport when Touch Sim mode is active
@@ -334,24 +319,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyProjectionMode(mode: ProjectionMode, persist: Boolean) {
-        filamentRenderer.projectionMode = mode
-        btnToggleOptics.setText(
-            when (mode) {
-                ProjectionMode.PHYSICAL_WINDOW -> R.string.btn_optics_physical
-                ProjectionMode.DIORAMA_LEGACY -> R.string.btn_optics_diorama
-            }
-        )
-        if (persist) {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putString(PREF_PROJECTION_MODE, mode.name)
-                .apply()
-        }
-    }
-
     private fun applyPreferredDelegate(
-        pref: com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate,
-        @Suppress("UNUSED_PARAMETER") persist: Boolean = false
+        pref: com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate
     ) {
         trackerController.setPreferredDelegate(pref)
         btnToggleDelegate.setText(
@@ -442,7 +411,7 @@ class MainActivity : AppCompatActivity() {
             "OFF"
         }
         val traceSuffix = if (lastTraceStatus.isNotEmpty()) "\nTrace  : $lastTraceStatus" else ""
-        val opticsSuffix = "\nOptics : ${filamentRenderer.projectionMode.hudLabel}"
+        val opticsSuffix = "\nOptics : Physical"
         val scrJitOk = if (q.probeBackJitterPx <= com.amazingfish.prizeclaw3d.telemetry.QualityTelemetry.SCREEN_JITTER_PASS_PX) "PASS" else "HIGH"
         val qualitySuffix = String.format(
             Locale.US,
@@ -532,10 +501,5 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             android.util.Log.w("PrizeClaw3D", "High refresh request failed", e)
         }
-    }
-
-    private companion object {
-        const val PREFS_NAME = "prizeclaw3d_prefs"
-        const val PREF_PROJECTION_MODE = "projection_mode"
     }
 }
