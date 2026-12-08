@@ -1,6 +1,6 @@
 # PrizeClaw3D — M2 & M3 架构拆解与 Claude 额度最优交接路线图
 
-> **当前基线**：`v1.0.0`（`versionCode = 14`，已完成 `[M2-1]` `#34` 与 `[M2-2]` `#35`，冻结 JniBridge v2 `112 floats`、6 款复合凸包娃娃与完整街机循环；`#29` / `#32` 视觉项继续开放待实机复测确认）。
+> **当前基线**：`v1.1.0`（`versionCode = 15`，已完成 `[M2-1]` `#34`、`[M2-2]` `#35`、`[M2-3]` `#36`、`[M2-4]` `#37` 与垂向瞄准根因修复；进阶投币经济登记于 `#45`，`#29` / `#32` 保留待实机复测）。
 
 ---
 
@@ -16,8 +16,8 @@
 flowchart LR
     V072["v0.7.2 光学与投影固化 (#32/#29验收)"] --> M2_1["M2-1 玩法状态机与图鉴 (#34 ✅ v1.0.0)"]
     V072 --> M2_2["M2-2 物理娃娃扩展与Jni v2 (#35 ✅ v1.0.0)"]
-    M2_2 --> M2_3["M2-3 机械分层音效 (#36)"]
-    M2_2 --> M2_4["M2-4 Composition 触觉 (#37)"]
+    M2_2 --> M2_3["M2-3 机械分层音效 (#36 ✅ v1.1.0)"]
+    M2_2 --> M2_4["M2-4 Composition 触觉 (#37 ✅ v1.1.0)"]
     M2_1 --> M2_5["M2-5 单向UI契约与折叠HUD (#38)"]
     M2_3 --> M2_5
     M2_2 --> M2_6["M2-6 冻结视觉插槽与对比脚手架 (#39)"]
@@ -45,9 +45,9 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | [#34](https://github.com/amazing-fish/PrizeClaw3D/issues/34) | `v1.0.0` ✅ | **玩法核心循环与图鉴** | `game/PlushCatalog.kt`、`game/CollectionStore.kt`、`game/AndroidCollectionStore.kt`、`game/GameSessionController.kt`（投币/补币、25s 倒计时、下爪急停、多赢位掩码与持久化图鉴） | 已合入 PR #43，JVM 单测 86/86 全绿，零触碰 `tracking/` |
 | [#35](https://github.com/amazing-fish/PrizeClaw3D/issues/35) | `v1.0.0` ✅ | **抓爪物理与娃娃扩充** | `ClawWorld.h/.cpp`、`JniBridge.cpp`、`StressTestMain.cpp`、`ClawSnapshotLayout.kt`、`NativeClawPhysics.kt`（6 款复合凸包娃娃、二段式抓力 `0.132→0.064 N·m`、急停接口与接物槽保留） | 已合入 PR #42，C++ 288 局无头压测全绿（0 穿模/0 飞出/0 NaN，`40.7 μs/step`） |
-| [#36](https://github.com/amazing-fish/PrizeClaw3D/issues/36) | `v1.1` | **多感官机械音效引擎** | `audio/ClawSoundEngine.kt`、`audio/AudioEventPlanner.kt`、`res/raw/`（天车步进、钢丝绞盘、绒碰/底板/亚克力撞击、赢奖音乐） | 渲染线程零 GC 分配、`AudioEventPlanner` 单测通过、无掉帧 |
-| [#37](https://github.com/amazing-fish/PrizeClaw3D/issues/37) | `v1.1` | **触觉反馈 v2** | `haptics/HapticPatternPlanner.kt`、`ClawHaptics.kt`（API 30+ `VibrationEffect.Composition` 分材质细腻原语 + API 26–29 回退） | `HapticPatternPlanner` 优先级与冲量缩放单测通过 |
-| [#38](https://github.com/amazing-fish/PrizeClaw3D/issues/38) | `v1.2` | **UI 状态契约与折叠诊断** | `ui/GameUiContract.kt`、`MainActivity.kt`、`activity_main.xml`（单向状态树 + 将 `Rec Trace 15s` / `10s Jitter` 等调试器收入一键抽屉） | 归约器单测通过，全部 QA 排障能力一键可达 |
+| [#36](https://github.com/amazing-fish/PrizeClaw3D/issues/36) | `v1.1.0` ✅ | **多感官机械音效引擎** | `audio/ClawSoundEngine.kt`、`audio/AudioEventPlanner.kt`、`scripts/generate_sfx_assets.py`、`res/raw/sfx_*.wav`（天车步进变频、绞盘变调、急停/绒碰/底板/亚克力/投币/赢奖与静音开关） | 已合入 PR #47，零分配规划器与 121.4 KB 资产，JVM 单测 95/95 全绿 |
+| [#37](https://github.com/amazing-fish/PrizeClaw3D/issues/37) | `v1.1.0` ✅ | **触觉反馈 v2 + 垂向瞄准** | `haptics/HapticPatternPlanner.kt`、`ClawHaptics.kt`（API 30+ `VibrationEffect.Composition` + API 26–29 回退）与 `VerticalAimingCalculator.kt`（解除顶盖阴影遮挡 + 地板落点环/垂向准线） | 已合入 PR #46，优先级/冲量缩放/NaN 防护与垂向瞄准单测全绿 |
+| [#38](https://github.com/amazing-fish/PrizeClaw3D/issues/38) | `v1.2` | **UI 状态契约与折叠诊断** | `ui/GameUiContract.kt`、`MainActivity.kt`、`activity_main.xml`（单向状态树 + 将 `Rec Trace 15s` / `10s Jitter` 等调试器收入一键抽屉；后续可叠加 [#45](https://github.com/amazing-fish/PrizeClaw3D/issues/45) 进阶投币经济） | 归约器单测通过，全部 QA 排障能力一键可达 |
 | [#39](https://github.com/amazing-fish/PrizeClaw3D/issues/39) | `v1.3` | **M3 视觉契约与对比脚手架** | `gltfio-android:1.68.5`、`PlushVisualRegistry.kt`、`LightingAndMaterialPreset.kt`、`VisualVerificationHarness.kt` | 三视角定机位对照可复现，退化路径与 `v0.7.2` 一致 |
 
 ---

@@ -55,6 +55,10 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
 - [x] **v1.0.0（首个可完整游玩街机里程碑：JniBridge v2 + 6 款结构差异娃娃 + 街机投币/倒计时/急停循环与图鉴，Issues #34 / #35，PR #42 / #43）**
   - **Jolt Physics 技能抓爪物理与 JniBridge v2（Issue #35，PR #42）**：修复抓力下限误钳位、触底钢丝绳过放、单值 `lastWonPlush` 多赢覆盖及硬编码偏移（冻结 `SnapshotLayout` v2 `OUTPUT_FLOAT_COUNT = 112` 与 `ClawSnapshotLayoutTest`）；引入真实二段式电磁抓力曲线（`0.132 → 0.064 N·m` + 顶轨阻停冲量，`13.1%` 抬升滑脱张力）、下爪 80ms 防抖中段急停 `triggerStopDescent()`、6 款复合凸包娃娃（`Mochi Cat` / `Lop Bunny` / `Chubby Bear` / `Pancake Whale` / `Shiba Loaf` / `Octo Star`）与接物槽跨局保留/自动补货；切换 `JobSystemSingleThreaded` 将 120Hz 单步耗时压缩至 **`40.7 μs/step`**（288 局无头压测 0 穿模/0 飞出/0 NaN，技能单调性 `45.8% > 43.8% > 22.9%`，6 娃娃难度分布 `15.6%–75.0%`）；同时校正近垂直瞄准投影主光并柔化背景网格对比度
   - **纯 Kotlin 玩法循环与持久化图鉴（Issue #34，PR #43）**：新增无 Android 依赖的 `PlushCatalog`、`CollectionStore` / `CollectionJsonCodec`（版本化抗损坏 JSON 持久化）与 `GameSessionController`（初始 5 币 + 归零免费 `+5 COIN` 补币、推杆自动投币、25s 瞄准倒计时与超时自动落爪、`onPause` 暂停冻结计时、落爪动态切换 `STOP!` 急停、原子 `AtomicInteger` 多赢位掩码结算、连胜与压哨入洞恢复连胜）；主界面点击顶部徽章可打开轻量化奖品图鉴弹窗（含 `Restock Tray` 与 `+5 Coins`），全套 QA HUD 与轨迹录制能力完整保留（JVM 全量 86/86 单元测试通过）
+- [x] **v1.1.0（多感官机械音效 + 触觉反馈 v2 + 垂向瞄准根因修复，Issues #36 / #37，PR #46 / #47）**
+  - **垂向瞄准根因修复（`ClawMachineScene.kt` / `VerticalAimingCalculator.kt` / `MeshBuilder.kt`，PR #46）**：解除顶部灯箱顶盖与冠檐对头顶主光的阴影遮挡（`castShadows = false` + `2048` 阴影贴图），使三爪与中心毂在娃娃顶部与毛毡台面上投出真实垂向阴影；同步新增零分配地板落点瞄准环、中心点与随下爪动态缩短的垂向准线（过出货口自动下沉至 `TRAY_Y`、抬升与回程自动隐藏）
+  - **触觉反馈 v2（Issue #37，PR #46）**：新增纯 Kotlin 零分配 `HapticPatternPlanner`（严格优先级抢占、分材质独立防抖、`contactImpulseNorm` 连续缩放与非有限浮点防护），升级 `ClawHaptics` 在 API 30+ 启用 `VibrationEffect.Composition` 硬件原语（`PRIMITIVE_LOW_TICK` 毛绒柔震、`PRIMITIVE_TICK` 亚克力清脆撞击、`PRIMITIVE_THUD` 底板闷震、`PRIMITIVE_CLICK` 锁爪/急停、`PRIMITIVE_QUICK_RISE` 赢奖递增庆典），API 26–29 无损降级
+  - **机械分层音效引擎（Issue #36，PR #47）**：通过 [`scripts/generate_sfx_assets.py`](scripts/generate_sfx_assets.py) 生成 10 份轻量化（总计 121.4 KB）无缝循环与材质碰撞 WAV 资产；新增零分配 `AudioEventPlanner` 与异步预加载 `SoundPool` 驱动的 `ClawSoundEngine`（天车步进变频、钢丝绞盘下放/负重抬升变调、急停双段电磁刹、毛绒/底板/亚克力冲量映射碰撞音、投币清脆双响与治愈出奖和弦），支持右上角 `SFX On/Off` 一键静音与 `onPause`/`onDestroy` 零残留释放（JVM 全量 **95/95** 单元测试通过）
 
 ## 构建与验证
 
@@ -70,7 +74,7 @@ cmake -S app/src/main/cpp -B build-headless -G Ninja -DCMAKE_BUILD_TYPE=Release 
 cmake --build build-headless --target prizeclaw_stress_test -j$(nproc)
 ./build-headless/prizeclaw_stress_test
 
-# 4. 运行全部 JVM 数学/光学/滤波/物理布局/玩法循环单元测试并打包 Android APK
+# 4. 运行全部 JVM 数学/光学/滤波/物理布局/玩法/音效/触觉单元测试并打包 Android APK
 gradle testDebugUnitTest assembleDebug
 ```
 
@@ -78,6 +82,6 @@ gradle testDebugUnitTest assembleDebug
 
 ## 安装与升级（固定签名）
 
-- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.x` / `v0.7.x` 升级到 `v1.0.0` 均可直接覆盖安装，无需卸载重装**。
+- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.x` / `v0.7.x` / `v1.0.0` 升级到 `v1.1.0` 均可直接覆盖安装，无需卸载重装**。
 - `v0.5.1` 及更早版本由 CI 临时密钥签名，从这些旧版本升级时需先卸载一次，之后不再需要。
 - 发布流水线从仓库 Secrets（`APK_SIGNING_KEYSTORE_B64` / `APK_SIGNING_STORE_PASSWORD` / `APK_SIGNING_KEY_ALIAS` / `APK_SIGNING_KEY_PASSWORD`）解码签名密钥，缺失时直接失败，并在发布前用 `apksigner` 校验证书指纹；本地构建未设置 `PRIZECLAW_KEYSTORE_*` 环境变量时仍使用本机默认 debug 密钥。
