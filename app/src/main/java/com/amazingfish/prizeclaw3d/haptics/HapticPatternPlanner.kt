@@ -62,8 +62,8 @@ class HapticPatternPlanner {
         out.clear()
         if (!enabled) return
 
-        val imp = contactImpulseNorm.coerceIn(0f, 1f)
-        val speed = motorSpeedNorm.coerceIn(0f, 1f)
+        val imp = if (contactImpulseNorm.isFinite()) contactImpulseNorm.coerceIn(0f, 1f) else 0f
+        val speed = if (motorSpeedNorm.isFinite()) motorSpeedNorm.coerceIn(0f, 1f) else 0f
 
         // Priority 1: Prize won celebration (debounced 220ms against adjacent double frames)
         if ((hapticBits and ClawSnapshotLayout.HAPTIC_WIN) != 0 &&

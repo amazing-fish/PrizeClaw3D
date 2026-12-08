@@ -173,8 +173,9 @@ class ClawHaptics(context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.R)
     private fun emitCompositionPrimitive(vib: Vibrator, primitiveId: Int, scale: Float) {
+        val safeScale = if (scale.isFinite()) scale.coerceIn(0.05f, 1.0f) else 0.5f
         val effect = VibrationEffect.startComposition()
-            .addPrimitive(primitiveId, scale.coerceIn(0.05f, 1.0f))
+            .addPrimitive(primitiveId, safeScale)
             .compose()
         vib.vibrate(effect)
     }

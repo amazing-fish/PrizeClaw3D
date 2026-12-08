@@ -34,9 +34,10 @@ object VerticalAimingCalculator {
         phase: GamePhase,
         out: AimingGuideState
     ) {
-        val showForPhase = phase == GamePhase.IDLE_OBSERVE ||
+        val showForPhase = (phase == GamePhase.IDLE_OBSERVE ||
             phase == GamePhase.MOVING_GANTRY ||
-            phase == GamePhase.DROPPING_CLAW
+            phase == GamePhase.DROPPING_CLAW) &&
+            hubX.isFinite() && hubY.isFinite() && hubZ.isFinite()
 
         out.visible = showForPhase
         if (!showForPhase) {

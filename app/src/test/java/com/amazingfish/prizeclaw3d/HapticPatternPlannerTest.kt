@@ -91,4 +91,18 @@ class HapticPatternPlannerTest {
         planner.plan(2000L, ClawSnapshotLayout.HAPTIC_WIN, 1.0f, 1.0f, plan)
         assertEquals(PatternKind.NONE, plan.kind)
     }
+
+    @Test
+    fun nonFiniteInputsAreSanitizedSafelyWithoutNaNScaleOrZeroAmplitude() {
+        val planner = HapticPatternPlanner()
+        val plan = HapticPatternPlanner.HapticPlan()
+
+        planner.plan(1000L, ClawSnapshotLayout.HAPTIC_PLUSH_TOUCH, Float.NaN, Float.NaN, plan)
+        assertEquals(PatternKind.TOUCH_PLUSH, plan.kind)
+        assertTrue("primitiveScale must stay finite and bounded", plan.primitiveScale.isFinite() && plan.primitiveScale in 0.22f..0.78f)
+        assertTrue("fallbackAmplitude must stay valid 1..255", plan.fallbackAmplitude in 34..135)
+
+        planner.plan(1500L, 0, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, plan)
+        assertEquals(PatternKind.NONE, plan.kind)
+    }
 }
