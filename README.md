@@ -34,6 +34,10 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
   - **物理正确窗口光学（Issue #7，PR #9）**：默认 `PHYSICAL_WINDOW`，虚拟眼位 = 物理眼位 × 屏幕缩放，修复方形机台侧看时侧壁被夸张拉长；旧版放大透视保留为 `Diorama`，可通过 Optics 按钮 A/B 切换
   - **真机度量 v2（Issue #6，PR #10）**：HUD 新增 M2P / 分段延迟 / 屏幕像素抖动 / 按实际刷新率判卡顿 / 丢脸率 / 温控 / 机型信息；轨迹包含 `header` / `tel` / `summary`，录制结束后自动弹出分享，方便上传到 Issue
   - **光子时刻预测与低延迟管线（Issue #7，PR #11）**：运动门控的自适应前瞻把头部平移预测到预计上屏时刻；相机 AE 锁定 ≥30fps；请求最高刷新率；HUD 新增 `Pred` 行
+- [x] **v0.6.1（`v0.6.1-vio-rootfix`：Issue #13/#14/#15/#16 VIO 根因修复与零过冲阻尼闭环）**
+  - **原子离群门控与零过冲 C1 阻尼（Issue #14，PR #17）**：`HeadPoseFusion` 按 `arrivalAgeSec` 判定流状态延迟、先门控后更新且剔除帧零副作用、`monotonicSmoothDamp3D` 消除急停反向回弹过冲，并将稳态视觉速率随流健康度衰减
+  - **Camera2 管线瘦身与分段遥测（Issue #15，PR #18）**：优选接近 `640×480` 横屏分析流并限制正立推理长边 `<= 480 px`，新增 `Cam`（`e2a / a2s / s2r`）原子分段遥测与 `MP: GPU/CPU` 运行时切换按钮
+  - **在线 VIO 自标定、裁剪内参与 Choreographer 去重（Issue #16，PR #19）**：支持 `SCALER_CROP_REGION` / `CONTROL_ZOOM_RATIO` / 非正方形物理像素归一化、跨设备 `VioCameraSelfCalibrator` `(kfx, kfy, lagOffsetMs)` 自标定、`EDGE_HOLD` 广角球面半径保护、`Choreographer.doFrame` 时间戳去重与 HUD 文本缓存
 
 ## 构建与验证
 
@@ -57,6 +61,6 @@ gradle testDebugUnitTest assembleDebug
 
 ## 安装与升级（固定签名）
 
-- GitHub Releases 中的 APK 自 v0.6.0 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`），后续版本可直接覆盖安装升级。
-- v0.5.1 及更早版本由 CI 临时密钥签名，**从这些版本升级到 v0.6.0 时需先卸载一次**，之后不再需要。
+- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.0-photo-window` 升级到 `v0.6.1-vio-rootfix` 可直接覆盖安装，无需卸载重装**。
+- `v0.5.1` 及更早版本由 CI 临时密钥签名，从这些旧版本升级时需先卸载一次，之后不再需要。
 - 发布流水线从仓库 Secrets（`APK_SIGNING_KEYSTORE_B64` / `APK_SIGNING_STORE_PASSWORD` / `APK_SIGNING_KEY_ALIAS` / `APK_SIGNING_KEY_PASSWORD`）解码签名密钥，缺失时直接失败，并在发布前用 `apksigner` 校验证书指纹；本地构建未设置 `PRIZECLAW_KEYSTORE_*` 环境变量时仍使用本机默认 debug 密钥。
