@@ -32,6 +32,12 @@ object EyePositionSolver {
     const val LEFT_IRIS_CENTER_INDEX: Int = 468
     const val RIGHT_IRIS_CENTER_INDEX: Int = 473
 
+    /** Lowest physically plausible camera distance before rejecting as degenerate PnP (7 cm). */
+    const val MIN_SANITY_DEPTH_METERS: Float = 0.07f
+
+    /** Depth floor aligned with HeadPoseFusion.minFilterZMeters so close peeks keep ray-exact oy offsets. */
+    const val MIN_CLAMPED_DEPTH_METERS: Float = 0.22f
+
     data class EyeSolveResult(
         /** 3D eye midpoint in physical screen-center right-handed coordinates (meters). */
         val eyeScreenMeters: Vec3,
@@ -128,10 +134,10 @@ object EyePositionSolver {
             }
         }
 
-        if (!zCam.isFinite() || zCam < 0.12f || zCam > 1.80f) {
+        if (!zCam.isFinite() || zCam < MIN_SANITY_DEPTH_METERS || zCam > 1.80f) {
             return null
         }
-        val clampedZ = zCam.coerceIn(0.18f, 1.20f)
+        val clampedZ = zCam.coerceIn(MIN_CLAMPED_DEPTH_METERS, 1.20f)
 
         val xSign = if (imageHorizontallyMirrored) 1f else -1f
         val xCam = xSign * rxMid * clampedZ
@@ -359,7 +365,7 @@ object EyePositionSolver {
             var irisDepthWeightSum = 0.0
             if (obs.leftIrisDiamPx != null && obs.leftIrisDiamPx > 3.0f && weightL > 0.25f && blinkWeightL > 0.5f) {
                 val zIrisL = (calibrator.irisDiameterMeters * fAvg) / obs.leftIrisDiamPx
-                if (zIrisL in 0.16f..1.40f) {
+                if (zIrisL in 0.10f..1.40f) {
                     val zMidFromL = zIrisL + halfIpd * basis.sX.z
                     irisDepthWeightedSum += zMidFromL * weightL
                     irisDepthWeightSum += weightL
@@ -367,7 +373,7 @@ object EyePositionSolver {
             }
             if (obs.rightIrisDiamPx != null && obs.rightIrisDiamPx > 3.0f && weightR > 0.25f && blinkWeightR > 0.5f) {
                 val zIrisR = (calibrator.irisDiameterMeters * fAvg) / obs.rightIrisDiamPx
-                if (zIrisR in 0.16f..1.40f) {
+                if (zIrisR in 0.10f..1.40f) {
                     val zMidFromR = zIrisR - halfIpd * basis.sX.z
                     irisDepthWeightedSum += zMidFromR * weightR
                     irisDepthWeightSum += weightR
@@ -400,7 +406,7 @@ object EyePositionSolver {
             } else {
                 solveWeightedSystem(weightL = 0f, weightR = wR)
             }
-            if (nearOnly != null && nearOnly.z in 0.16f..1.40f) {
+            if (nearOnly != null && nearOnly.z in 0.10f..1.40f) {
                 val farLocal = if (yawDeg >= 0f) Vec3(+halfIpd, 0f, 0f) else Vec3(-halfIpd, 0f, 0f)
                 val farLm = if (yawDeg >= 0f) obs.rightIris else obs.leftIris
                 val predPt = nearOnly + basis.sX * farLocal.x + basis.sY * farLocal.y + basis.sFwd * farLocal.z
@@ -418,11 +424,11 @@ object EyePositionSolver {
         val minEyeWeight = minOf(wL, wR)
         val solvedCam = solveWeightedSystem(wL, wR) ?: return null
 
-        if (!solvedCam.z.isFinite() || solvedCam.z < 0.14f || solvedCam.z > 1.60f) {
+        if (!solvedCam.z.isFinite() || solvedCam.z < MIN_SANITY_DEPTH_METERS || solvedCam.z > 1.60f) {
             return null
         }
 
-        val clampedZ = solvedCam.z.coerceIn(0.18f, 1.20f)
+        val clampedZ = solvedCam.z.coerceIn(MIN_CLAMPED_DEPTH_METERS, 1.20f)
         val scaleFix = clampedZ / solvedCam.z
         val eyeCam = Vec3(solvedCam.x * scaleFix, solvedCam.y * scaleFix, clampedZ)
 
@@ -454,7 +460,7 @@ object EyePositionSolver {
                 val bx = rawBasis.sX.x - rawBasis.sX.z * rxMid
                 val by = rawBasis.sX.y - rawBasis.sX.z * ryMid
                 val projRatio = hypot(bx.toDouble(), by.toDouble()).toFloat().coerceIn(0.85f, 1.15f)
-                val zIpd = ((calibrator.ipdMeters * projRatio) / raySpanIpd).coerceIn(0.18f, 1.20f)
+                val zIpd = ((calibrator.ipdMeters * projRatio) / raySpanIpd).coerceIn(0.14f, 1.20f)
                 val eyeMidFromIpd = Vec3(rxMid * zIpd, ryMid * zIpd, zIpd)
                 calibrator.updateFromFrontalFrame(
                     obs = obs,

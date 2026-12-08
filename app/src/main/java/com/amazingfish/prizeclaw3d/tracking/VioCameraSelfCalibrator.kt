@@ -96,6 +96,20 @@ class VioCameraSelfCalibrator {
         currentCalibratedLens = false
     }
 
+    /**
+     * Seeds online VIO calibration from a recorded trace header (used by offline replay on
+     * stationary-phone traces where runtime VIO self-calibration converged prior to recording).
+     */
+    @Synchronized
+    fun seedFromPrior(kf: Float, lagOffsetMs: Float = 0.0f) {
+        if (kf.isFinite() && kf in K_MIN..K_MAX) {
+            currentKf = kf
+        }
+        if (lagOffsetMs.isFinite()) {
+            currentLagOffsetMs = lagOffsetMs.coerceIn(-50f, 20f)
+        }
+    }
+
     @Synchronized
     fun adjustIntrinsics(nominal: CameraIntrinsics): CameraIntrinsics {
         if (currentKf == 1.0f) return nominal
