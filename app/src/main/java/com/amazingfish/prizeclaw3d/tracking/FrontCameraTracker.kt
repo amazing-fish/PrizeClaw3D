@@ -81,7 +81,7 @@ class FrontCameraTracker(
         private const val IN_FLIGHT_WATCHDOG_NANOS = 400_000_000L
         // Sensor-native landscape dimensions so CameraX picks 640x480 instead of 960x720 (Issue #15).
         private val TARGET_ANALYSIS_SIZE = Size(640, 480)
-        private const val MAX_UPRIGHT_LONG_EDGE_PX = 480
+        private const val MAX_UPRIGHT_LONG_EDGE_PX = 320
     }
 
     private data class CaptureExposureMeta(
@@ -255,9 +255,10 @@ class FrontCameraTracker(
         exposureBySensorTs.clear()
         hardwareProfile = AndroidDeviceCalibration.readFrontCameraProfile(context, screenSpec)
         cameraExecutor = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "PrizeClaw-CamTrack").apply {
-                priority = Thread.NORM_PRIORITY
-            }
+            Thread({
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
+                r.run()
+            }, "PrizeClaw-CamTrack")
         }
 
         cameraExecutor?.execute {
@@ -328,9 +329,9 @@ class FrontCameraTracker(
                     .setBaseOptions(baseOptions)
                     .setRunningMode(RunningMode.LIVE_STREAM)
                     .setNumFaces(1)
-                    .setMinFaceDetectionConfidence(0.50f)
-                    .setMinFacePresenceConfidence(0.60f)
-                    .setMinTrackingConfidence(0.65f)
+                    .setMinFaceDetectionConfidence(0.45f)
+                    .setMinFacePresenceConfidence(0.50f)
+                    .setMinTrackingConfidence(0.50f)
                     .setOutputFaceBlendshapes(false)
                     .setOutputFacialTransformationMatrixes(true)
                     .setResultListener(::onLandmarkerResult)
