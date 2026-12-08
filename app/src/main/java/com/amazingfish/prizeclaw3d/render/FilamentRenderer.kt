@@ -6,6 +6,7 @@ import android.os.Trace
 import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceView
+import com.amazingfish.prizeclaw3d.audio.ClawSoundEngine
 import com.amazingfish.prizeclaw3d.haptics.ClawHaptics
 import com.amazingfish.prizeclaw3d.math.KooimaProjection
 import com.amazingfish.prizeclaw3d.physics.ClawSnapshotLayout
@@ -75,6 +76,7 @@ class FilamentRenderer(
     private val physics = NativeClawPhysics(seed = 2026)
     private val springSolver = SpringBoneSolver()
     private val haptics = ClawHaptics(context)
+    private val soundEngine = ClawSoundEngine(context)
     private val pendingWonMask = AtomicInteger(0)
 
     private lateinit var engine: Engine
@@ -215,9 +217,20 @@ class FilamentRenderer(
     private val frameGate = ChoreographerFrameGate()
     private var lastDoFrameCallbackBootNanos = 0L
 
+    fun setAudioMuted(muted: Boolean) {
+        soundEngine.muted = muted
+    }
+
+    fun isAudioMuted(): Boolean = soundEngine.muted
+
+    fun playCoinInsertSound() {
+        soundEngine.playCoinInsert()
+    }
+
     fun resume() {
         if (isRunning) return
         isRunning = true
+        soundEngine.resume()
         val now = SystemClock.elapsedRealtimeNanos()
         lastFrameNanos = now
         lastDoFrameCallbackBootNanos = now
@@ -231,6 +244,7 @@ class FilamentRenderer(
         lastDoFrameCallbackBootNanos = 0L
         frameGate.reset()
         choreographer.removeFrameCallback(this)
+        soundEngine.pause()
     }
 
     /**
@@ -250,6 +264,7 @@ class FilamentRenderer(
 
     fun destroy() {
         pause()
+        soundEngine.release()
         uiHelper.detach()
         clawScene.destroy()
         physics.destroy()
@@ -283,14 +298,16 @@ class FilamentRenderer(
             }
             lastFrameNanos = nowNanos
 
-            // 1. Step 120Hz Jolt Physics + render interpolation + Spring Bones + tactile haptics v2.
+            // 1. Step 120Hz Jolt Physics + render interpolation + Spring Bones + tactile haptics v2 + SFX engine.
             val snapBuf = physics.step(dtSec)
             springSolver.stepFromSnapshot(snapBuf, dtSec)
             clawScene.applyPhysicsSnapshot(snapBuf, springSolver)
+            val currentPhase = physics.phase()
             val hapticBits = physics.hapticBits()
             val motorSpeedNorm = physics.motorSpeedNorm()
             val contactImpulseNorm = physics.contactImpulseNorm()
             haptics.processPhysicsEvents(hapticBits, motorSpeedNorm, contactImpulseNorm)
+            soundEngine.processPhysicsFrame(dtSec, currentPhase, hapticBits, motorSpeedNorm, contactImpulseNorm)
 
             val newlyWon = physics.newlyWonPlushMask()
             if (newlyWon != 0) {
@@ -298,12 +315,12 @@ class FilamentRenderer(
             }
 
             gameStatus = GameStatusSnapshot(
-                phase = physics.phase(),
+                phase = currentPhase,
                 totalAttempts = physics.totalAttempts(),
                 totalWins = physics.totalWins(),
                 lastWonPlushIndex = physics.lastWonPlushIndex(),
                 playfieldPlushMask = physics.playfieldPlushMask(),
-                contactImpulseNorm = physics.contactImpulseNorm(),
+                contactImpulseNorm = contactImpulseNorm,
                 activeGripTorqueNorm = physics.activeGripTorqueNorm()
             )
 

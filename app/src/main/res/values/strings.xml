@@ -12,6 +12,8 @@
     <string name="btn_refill_coins">+5 COIN</string>
     <string name="btn_stop_descent">STOP!</string>
     <string name="btn_busy_wait">WAIT</string>
+    <string name="btn_sfx_on">SFX On</string>
+    <string name="btn_sfx_off">SFX Off</string>
     <string name="btn_delegate_gpu">MP: GPU</string>
     <string name="btn_delegate_cpu">MP: CPU</string>
 </resources>
