@@ -151,4 +151,56 @@ class QualityTelemetryTest {
     fun jsonQuoteEscapesControlCharacters() {
         assertEquals("\"a\\\"b\\\\c\\nd\\u0001\"", JsonText.quote("a\"b\\c\nd\u0001"))
     }
+
+    @Test
+    fun cameraSubStagesTrackBothFaceAndFaceLossAndEncodeJson() {
+        val q = QualityTelemetry()
+        val exp1 = 10_000 * ms
+        val analyze1 = exp1 + 25 * ms
+        val submit1 = analyze1 + 4 * ms
+        val res1 = submit1 + 21 * ms // e2r = 50 ms = 25 + 4 + 21
+        q.onCameraPipelineStages(exp1, analyze1, submit1, res1)
+        q.onCameraResult(exp1, res1)
+        val f1 = q.onFrame(res1 + 5 * ms, res1 + 25 * ms, 16 * ms, 60f, 1f, 1f, 2f, 2f, true, "TRACKING")
+        assertEquals(50f, f1.expToResultMs, 1e-3f)
+        assertEquals(25f, f1.expToAnalyzeMs, 1e-3f)
+        assertEquals(4f, f1.analyzeToSubmitMs, 1e-3f)
+        assertEquals(21f, f1.submitToResultMs, 1e-3f)
+        assertEquals(f1.expToResultMs, f1.expToAnalyzeMs + f1.analyzeToSubmitMs + f1.submitToResultMs, 1e-3f)
+
+        // Simulate face=0 frame arriving BEFORE onFrame runs (only onCameraPipelineStages fires):
+        // sub-stage windows MUST still record face=0, while per-frame tel for the prior face=1
+        // result keeps face=1's own matching e2a/a2s/s2r (so e2a + a2s + s2r == e2r).
+        val exp2 = exp1 + 100 * ms
+        val analyze2 = exp2 + 55 * ms
+        val submit2 = analyze2 + 6 * ms
+        val res2 = submit2 + 39 * ms
+        q.onCameraPipelineStages(exp2, analyze2, submit2, res2)
+
+        val f1AfterInterleavedLoss = q.onFrame(res2 + 5 * ms, res2 + 25 * ms, 16 * ms, 60f, 1f, 1f, 2f, 2f, true, "TRACKING")
+        assertEquals(50f, f1AfterInterleavedLoss.expToResultMs, 1e-3f)
+        assertEquals(25f, f1AfterInterleavedLoss.expToAnalyzeMs, 1e-3f)
+        assertEquals(4f, f1AfterInterleavedLoss.analyzeToSubmitMs, 1e-3f)
+        assertEquals(21f, f1AfterInterleavedLoss.submitToResultMs, 1e-3f)
+        assertEquals(
+            f1AfterInterleavedLoss.expToResultMs,
+            f1AfterInterleavedLoss.expToAnalyzeMs + f1AfterInterleavedLoss.analyzeToSubmitMs + f1AfterInterleavedLoss.submitToResultMs,
+            1e-3f
+        )
+
+        val snap = q.snapshot(res2 + 10 * ms)
+        assertEquals(40f, snap.e2aP50Ms, 1e-3f) // median(25, 55) = 40
+        assertEquals(5f, snap.a2sP50Ms, 1e-3f)  // median(4, 6) = 5
+        assertEquals(30f, snap.s2rP50Ms, 1e-3f) // median(21, 39) = 30
+
+        val frameJson = QualityTelemetry.encodeFrame(f1)
+        assertTrue(frameJson.contains("\"e2a\":25.00"))
+        assertTrue(frameJson.contains("\"a2s\":4.00"))
+        assertTrue(frameJson.contains("\"s2r\":21.00"))
+
+        val summaryJson = QualityTelemetry.encodeSummary(snap, null)
+        assertTrue(summaryJson.contains("\"e2a_p50\":40.00"))
+        assertTrue(summaryJson.contains("\"a2s_p50\":5.00"))
+        assertTrue(summaryJson.contains("\"s2r_p50\":30.00"))
+    }
 }

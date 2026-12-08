@@ -107,6 +107,12 @@ class HeadTrackerController(
         cameraTracker.mirrorHorizontalX = mirror
     }
 
+    fun preferredDelegate(): FrontCameraTracker.PreferredDelegate = cameraTracker.preferredDelegate()
+
+    fun setPreferredDelegate(pref: FrontCameraTracker.PreferredDelegate) {
+        cameraTracker.setPreferredDelegate(pref)
+    }
+
     fun startTraceRecording(
         targetFile: File,
         onComplete: (TrackingTraceRecorder.FinishSummary?, Throwable?) -> Unit

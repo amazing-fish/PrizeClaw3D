@@ -2,11 +2,13 @@ package com.amazingfish.prizeclaw3d.tracking
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Paint
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.SystemClock
+import android.os.Trace
 import android.util.Log
 import android.util.Range
 import android.util.Size
@@ -36,6 +38,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Decoupled 480x640 front-camera pipeline backed by CameraX + Camera2Interop and
@@ -57,11 +60,27 @@ class FrontCameraTracker(
     private val telemetry: OpticalTelemetry,
     private val traceRecorder: TrackingTraceRecorder? = null
 ) {
+    enum class PreferredDelegate(val label: String) {
+        GPU("GPU"),
+        CPU("CPU");
+
+        fun next(): PreferredDelegate = if (this == GPU) CPU else GPU
+
+        companion object {
+            fun fromPersisted(raw: String?): PreferredDelegate = when (raw) {
+                CPU.name -> CPU
+                else -> GPU
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "FrontCameraTracker"
         private const val MODEL_ASSET_PATH = "face_landmarker.task"
-        private const val IN_FLIGHT_WATCHDOG_NANOS = 150_000_000L
-        private val TARGET_ANALYSIS_SIZE = Size(480, 640)
+        private const val IN_FLIGHT_WATCHDOG_NANOS = 400_000_000L
+        // Sensor-native landscape dimensions so CameraX picks 640x480 instead of 960x720 (Issue #15).
+        private val TARGET_ANALYSIS_SIZE = Size(640, 480)
+        private const val MAX_UPRIGHT_LONG_EDGE_PX = 480
     }
 
     private data class CaptureExposureMeta(
@@ -72,6 +91,8 @@ class FrontCameraTracker(
     private data class PendingFrameMeta(
         val exposureMidpointBootNanos: Long,
         val arrivalBootNanos: Long,
+        val analyzeStartBootNanos: Long,
+        val submitBootNanos: Long,
         val sensorHwTimestampNanos: Long,
         val exposureTimeNanos: Long,
         val intrinsics: CameraIntrinsics
@@ -80,6 +101,8 @@ class FrontCameraTracker(
     private var cameraProvider: ProcessCameraProvider? = null
     private var faceLandmarker: FaceLandmarker? = null
     private var cameraExecutor: ExecutorService? = null
+    @Volatile
+    private var preferredDelegate: PreferredDelegate = PreferredDelegate.GPU
     @Volatile
     private var activeDelegateName: String = "NONE"
 
@@ -113,12 +136,34 @@ class FrontCameraTracker(
     private var reusableTightRgba: java.nio.ByteBuffer? = null
     private var reusableRowTmp: ByteArray? = null
     private val rotationMatrix = android.graphics.Matrix()
+    private val uprightDrawPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     fun setCameraOffsetMeters(offsetMeters: Vec3) {
         cameraOffsetOverrideMeters = offsetMeters
     }
 
     fun isFaceCalibrated(): Boolean = faceCalibrator.isCalibrated()
+
+    fun preferredDelegate(): PreferredDelegate = preferredDelegate
+
+    fun setPreferredDelegate(pref: PreferredDelegate) {
+        if (preferredDelegate == pref) return
+        preferredDelegate = pref
+        if (!isRunning.get()) return
+        val exec = cameraExecutor ?: return
+        exec.execute {
+            if (!isRunning.get()) return@execute
+            try {
+                faceLandmarker?.close()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error closing FaceLandmarker during delegate switch", e)
+            }
+            faceLandmarker = null
+            pendingMeta.clear()
+            inFlight.set(false)
+            initFaceLandmarker()
+        }
+    }
 
     /** Runtime camera facts for the telemetry device header (Issue #6 quality loop). */
     data class CameraRuntimeInfo(
@@ -229,7 +274,11 @@ class FrontCameraTracker(
     }
 
     private fun initFaceLandmarker() {
-        val delegates = listOf(Delegate.GPU to "GPU", Delegate.CPU to "CPU")
+        val delegates = if (preferredDelegate == PreferredDelegate.CPU) {
+            listOf(Delegate.CPU to "CPU", Delegate.GPU to "GPU")
+        } else {
+            listOf(Delegate.GPU to "GPU", Delegate.CPU to "CPU")
+        }
         for ((delegate, label) in delegates) {
             try {
                 val baseOptions = BaseOptions.builder()
@@ -241,9 +290,9 @@ class FrontCameraTracker(
                     .setBaseOptions(baseOptions)
                     .setRunningMode(RunningMode.LIVE_STREAM)
                     .setNumFaces(1)
-                    .setMinFaceDetectionConfidence(0.45f)
-                    .setMinFacePresenceConfidence(0.45f)
-                    .setMinTrackingConfidence(0.45f)
+                    .setMinFaceDetectionConfidence(0.50f)
+                    .setMinFacePresenceConfidence(0.60f)
+                    .setMinTrackingConfidence(0.65f)
                     .setOutputFaceBlendshapes(false)
                     .setOutputFacialTransformationMatrixes(true)
                     .setResultListener(::onLandmarkerResult)
@@ -273,7 +322,7 @@ class FrontCameraTracker(
             .setResolutionStrategy(
                 ResolutionStrategy(
                     TARGET_ANALYSIS_SIZE,
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                 )
             )
             .build()
@@ -378,8 +427,16 @@ class FrontCameraTracker(
         val normRot = ((rotationDegrees % 360) + 360) % 360
         val rawW = rawBmp.width
         val rawH = rawBmp.height
-        val uprightW = if (normRot == 90 || normRot == 270) rawH else rawW
-        val uprightH = if (normRot == 90 || normRot == 270) rawW else rawH
+        val baseUprightW = if (normRot == 90 || normRot == 270) rawH else rawW
+        val baseUprightH = if (normRot == 90 || normRot == 270) rawW else rawH
+        val longEdge = maxOf(baseUprightW, baseUprightH)
+        val downscale = if (longEdge > MAX_UPRIGHT_LONG_EDGE_PX) {
+            MAX_UPRIGHT_LONG_EDGE_PX.toFloat() / longEdge.toFloat()
+        } else {
+            1.0f
+        }
+        val uprightW = (baseUprightW * downscale).roundToInt().coerceAtLeast(1)
+        val uprightH = (baseUprightH * downscale).roundToInt().coerceAtLeast(1)
 
         val slot = uprightSlot
         uprightSlot = 1 - slot
@@ -398,9 +455,15 @@ class FrontCameraTracker(
         if (normRot != 0) {
             rotationMatrix.postTranslate(-rawW * 0.5f, -rawH * 0.5f)
             rotationMatrix.postRotate(normRot.toFloat())
-            rotationMatrix.postTranslate(uprightW * 0.5f, uprightH * 0.5f)
+            rotationMatrix.postTranslate(baseUprightW * 0.5f, baseUprightH * 0.5f)
         }
-        canvas.drawBitmap(rawBmp, rotationMatrix, null)
+        if (uprightW != baseUprightW || uprightH != baseUprightH) {
+            rotationMatrix.postScale(
+                uprightW.toFloat() / baseUprightW.toFloat(),
+                uprightH.toFloat() / baseUprightH.toFloat()
+            )
+        }
+        canvas.drawBitmap(rawBmp, rotationMatrix, uprightDrawPaint)
         return dst
     }
 
@@ -424,7 +487,6 @@ class FrontCameraTracker(
             val height = imageProxy.height
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
             val sensorHwTs = imageProxy.imageInfo.timestamp
-            actualAnalysisSize = "${width}x${height}@${rotationDegrees}"
 
             val expMeta = exposureBySensorTs.remove(sensorHwTs)
             val exposureNs = expMeta?.exposureTimeNanos?.takeIf { it > 0L } ?: lastKnownExposureNanos
@@ -440,11 +502,24 @@ class FrontCameraTracker(
             lastSubmittedTimestampMs = timestampMs
 
             // Copy RGBA plane safely and render into dedicated ping-pong upright Bitmap slot.
-            val rawBmp = copyRgbaPlaneToBitmap(imageProxy)
-            val uprightBmp = rotateBitmapUprightPingPong(rawBmp, rotationDegrees)
+            val rawBmp: Bitmap
+            Trace.beginSection("CamCopy")
+            try {
+                rawBmp = copyRgbaPlaneToBitmap(imageProxy)
+            } finally {
+                Trace.endSection()
+            }
+            val uprightBmp: Bitmap
+            Trace.beginSection("CamRotate")
+            try {
+                uprightBmp = rotateBitmapUprightPingPong(rawBmp, rotationDegrees)
+            } finally {
+                Trace.endSection()
+            }
+            actualAnalysisSize = "${width}x${height}@${rotationDegrees}->${uprightBmp.width}x${uprightBmp.height}"
 
             val profile = hardwareProfile
-            val intrinsics = if (profile != null) {
+            val rawIntrinsics = if (profile != null) {
                 DeviceCalibrationMath.mapSensorIntrinsicsToAnalysisImage(
                     activeArrayWidth = profile.activeArrayWidth,
                     activeArrayHeight = profile.activeArrayHeight,
@@ -468,6 +543,11 @@ class FrontCameraTracker(
                     calibratedFromLensIntrinsic = false
                 )
             }
+            val intrinsics = DeviceCalibrationMath.scaleIntrinsics(
+                src = rawIntrinsics,
+                newWidthPx = uprightBmp.width,
+                newHeightPx = uprightBmp.height
+            )
 
             traceRecorder?.let { rec ->
                 if (rec.isRecording()) {
@@ -488,25 +568,33 @@ class FrontCameraTracker(
                 }
             }
 
+            val mpImage: MPImage = BitmapImageBuilder(uprightBmp).build()
+            val procOptions = ImageProcessingOptions.builder()
+                .setRotationDegrees(0)
+                .build()
+
+            val submitBootNanos = SystemClock.elapsedRealtimeNanos()
             if (pendingMeta.size > 8) {
                 pendingMeta.clear()
             }
             pendingMeta[timestampMs] = PendingFrameMeta(
                 exposureMidpointBootNanos = exposureMidpointBootNanos,
                 arrivalBootNanos = arrivalBootNanos,
+                analyzeStartBootNanos = arrivalBootNanos,
+                submitBootNanos = submitBootNanos,
                 sensorHwTimestampNanos = sensorHwTs,
                 exposureTimeNanos = exposureNs,
                 intrinsics = intrinsics
             )
 
-            val mpImage: MPImage = BitmapImageBuilder(uprightBmp).build()
-            val procOptions = ImageProcessingOptions.builder()
-                .setRotationDegrees(0)
-                .build()
-
-            inFlightStartedBootNanos = arrivalBootNanos
+            inFlightStartedBootNanos = submitBootNanos
             inFlight.set(true)
-            landmarker.detectAsync(mpImage, procOptions, timestampMs)
+            Trace.beginSection("CamDetectAsync")
+            try {
+                landmarker.detectAsync(mpImage, procOptions, timestampMs)
+            } finally {
+                Trace.endSection()
+            }
         } catch (e: Exception) {
             inFlight.set(false)
             Log.w(TAG, "Frame analysis exception", e)
@@ -519,6 +607,12 @@ class FrontCameraTracker(
         inFlight.set(false)
         val meta = pendingMeta.remove(result.timestampMs()) ?: return
         val resultBootNanos = SystemClock.elapsedRealtimeNanos()
+        telemetry.quality.onCameraPipelineStages(
+            exposureMidpointBootNanos = meta.exposureMidpointBootNanos,
+            analyzeStartBootNanos = meta.analyzeStartBootNanos,
+            submitBootNanos = meta.submitBootNanos,
+            resultBootNanos = resultBootNanos
+        )
         val landmarksList = result.faceLandmarks()
 
         if (landmarksList.isEmpty() || landmarksList[0].size <= EyePositionSolver.RIGHT_IRIS_CENTER_INDEX) {

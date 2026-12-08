@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToggleSim: Button
     private lateinit var btnToggleHud: Button
     private lateinit var btnToggleOptics: Button
+    private lateinit var btnToggleDelegate: Button
 
     private lateinit var trackerController: HeadTrackerController
     private lateinit var filamentRenderer: FilamentRenderer
@@ -173,6 +174,18 @@ class MainActivity : AppCompatActivity() {
             )
             btnToggleOptics.setOnClickListener {
                 applyProjectionMode(filamentRenderer.projectionMode.next(), persist = true)
+            }
+
+            // MediaPipe GPU/CPU delegate toggle (Issue #15): allows on-device GPU vs CPU A/B.
+            btnToggleDelegate = findViewById(R.id.btnToggleDelegate)
+            applyPreferredDelegate(
+                com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate.fromPersisted(
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(PREF_MP_DELEGATE, null)
+                ),
+                persist = false
+            )
+            btnToggleDelegate.setOnClickListener {
+                applyPreferredDelegate(trackerController.preferredDelegate().next(), persist = true)
             }
 
             // Touch-drag eye simulation on open viewport when Touch Sim mode is active
@@ -334,6 +347,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyPreferredDelegate(
+        pref: com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate,
+        persist: Boolean
+    ) {
+        trackerController.setPreferredDelegate(pref)
+        btnToggleDelegate.setText(
+            when (pref) {
+                com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate.GPU -> R.string.btn_delegate_gpu
+                com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate.CPU -> R.string.btn_delegate_cpu
+            }
+        )
+        if (persist) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putString(PREF_MP_DELEGATE, pref.name)
+                .apply()
+        }
+    }
+
     private fun setTouchSimMode(enabled: Boolean) {
         touchSimEnabled = enabled
         if (enabled) {
@@ -407,12 +438,14 @@ class MainActivity : AppCompatActivity() {
             "\nM2P    : p50 %.0f / p95 %.0f ms (n=%d)" +
                 "\nPred   : horizon %.0f ms | residual≈%.0f ms" +
                 "\nStages : exp→res %.0f | res→smp %.0f | smp→pres %.0f ms" +
+                "\nCam    : e2a %.0f | a2s %.0f | s2r %.0f ms" +
                 "\nScrJit : mid %.2f / back %.2f px [%s]" +
                 "\nFrames : jank %d/%d @%.0fHz | FaceLoss %.0f%% | Therm %s" +
                 "\nDevice : %s",
             q.m2pP50Ms, q.m2pP95Ms, q.latencySamples,
             q.horizonP50Ms, q.m2pP50Ms - q.horizonP50Ms,
             q.e2rP50Ms, q.r2sP50Ms, q.s2pP50Ms,
+            q.e2aP50Ms, q.a2sP50Ms, q.s2rP50Ms,
             q.probeMidJitterPx, q.probeBackJitterPx, scrJitOk,
             q.jankCount, q.frameCount, q.refreshHz, q.faceLossRatio * 100f, q.thermal,
             deviceSummary.ifEmpty { "..." }
@@ -487,5 +520,6 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         const val PREFS_NAME = "prizeclaw3d_prefs"
         const val PREF_PROJECTION_MODE = "projection_mode"
+        const val PREF_MP_DELEGATE = "mp_delegate"
     }
 }
