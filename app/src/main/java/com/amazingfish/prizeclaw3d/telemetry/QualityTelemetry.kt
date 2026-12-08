@@ -170,7 +170,11 @@ class QualityTelemetry(
     private var latestExposureMidBootNanos = 0L
     private var latestResultBootNanos = 0L
     private var latestResultConsumed = true
-    private var latestStagesResultBootNanos = 0L
+    private var stagedExposureMidBootNanos = 0L
+    private var stagedResultBootNanos = 0L
+    private var stagedE2aMs = Float.NaN
+    private var stagedA2sMs = Float.NaN
+    private var stagedS2rMs = Float.NaN
     private var latestE2aMs = Float.NaN
     private var latestA2sMs = Float.NaN
     private var latestS2rMs = Float.NaN
@@ -186,7 +190,9 @@ class QualityTelemetry(
     /**
      * Records sub-stage camera timings across EVERY completed MediaPipe callback (both face=1
      * and face=0) so HAL queue delay (`e2a`), copy/rotate work (`a2s`), and inference (`s2r`)
-     * can be attributed directly on device (Issue #15).
+     * can be attributed directly on device (Issue #15). Per-frame `tel` fields are promoted only
+     * when [onCameraResult] matches the exact same frame timestamps so `face=0` never overwrites
+     * a prior `face=1` frame's `e2a/a2s/s2r` before [onFrame] runs.
      */
     @Synchronized
     fun onCameraPipelineStages(
@@ -214,16 +220,21 @@ class QualityTelemetry(
         if (e2a.isFinite()) e2aWin.add(resultBootNanos, e2a)
         if (a2s.isFinite()) a2sWin.add(resultBootNanos, a2s)
         if (s2r.isFinite()) s2rWin.add(resultBootNanos, s2r)
-        latestStagesResultBootNanos = resultBootNanos
-        latestE2aMs = e2a
-        latestA2sMs = a2s
-        latestS2rMs = s2r
+        stagedExposureMidBootNanos = exposureMidpointBootNanos
+        stagedResultBootNanos = resultBootNanos
+        stagedE2aMs = e2a
+        stagedA2sMs = a2s
+        stagedS2rMs = s2r
     }
 
     @Synchronized
     fun onCameraResult(exposureMidpointBootNanos: Long, resultBootNanos: Long) {
         if (exposureMidpointBootNanos <= 0L || resultBootNanos < exposureMidpointBootNanos) return
-        if (latestStagesResultBootNanos != resultBootNanos) {
+        if (stagedExposureMidBootNanos == exposureMidpointBootNanos && stagedResultBootNanos == resultBootNanos) {
+            latestE2aMs = stagedE2aMs
+            latestA2sMs = stagedA2sMs
+            latestS2rMs = stagedS2rMs
+        } else {
             latestE2aMs = Float.NaN
             latestA2sMs = Float.NaN
             latestS2rMs = Float.NaN

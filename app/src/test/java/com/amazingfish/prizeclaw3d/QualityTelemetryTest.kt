@@ -168,13 +168,25 @@ class QualityTelemetryTest {
         assertEquals(21f, f1.submitToResultMs, 1e-3f)
         assertEquals(f1.expToResultMs, f1.expToAnalyzeMs + f1.analyzeToSubmitMs + f1.submitToResultMs, 1e-3f)
 
-        // Simulate face=0 frame (only onCameraPipelineStages fires, not onCameraResult):
-        // sub-stage windows MUST still record the face=0 timing.
+        // Simulate face=0 frame arriving BEFORE onFrame runs (only onCameraPipelineStages fires):
+        // sub-stage windows MUST still record face=0, while per-frame tel for the prior face=1
+        // result keeps face=1's own matching e2a/a2s/s2r (so e2a + a2s + s2r == e2r).
         val exp2 = exp1 + 100 * ms
         val analyze2 = exp2 + 55 * ms
         val submit2 = analyze2 + 6 * ms
         val res2 = submit2 + 39 * ms
         q.onCameraPipelineStages(exp2, analyze2, submit2, res2)
+
+        val f1AfterInterleavedLoss = q.onFrame(res2 + 5 * ms, res2 + 25 * ms, 16 * ms, 60f, 1f, 1f, 2f, 2f, true, "TRACKING")
+        assertEquals(50f, f1AfterInterleavedLoss.expToResultMs, 1e-3f)
+        assertEquals(25f, f1AfterInterleavedLoss.expToAnalyzeMs, 1e-3f)
+        assertEquals(4f, f1AfterInterleavedLoss.analyzeToSubmitMs, 1e-3f)
+        assertEquals(21f, f1AfterInterleavedLoss.submitToResultMs, 1e-3f)
+        assertEquals(
+            f1AfterInterleavedLoss.expToResultMs,
+            f1AfterInterleavedLoss.expToAnalyzeMs + f1AfterInterleavedLoss.analyzeToSubmitMs + f1AfterInterleavedLoss.submitToResultMs,
+            1e-3f
+        )
 
         val snap = q.snapshot(res2 + 10 * ms)
         assertEquals(40f, snap.e2aP50Ms, 1e-3f) // median(25, 55) = 40
