@@ -12,8 +12,8 @@ android {
         applicationId = "com.amazingfish.prizeclaw3d"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.7.1-eye-stable"
+        versionCode = 13
+        versionName = "0.7.2-projection-lock"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
