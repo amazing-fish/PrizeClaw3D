@@ -12,8 +12,8 @@ android {
         applicationId = "com.amazingfish.prizeclaw3d"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.6.2-choreo-hotfix"
+        versionCode = 11
+        versionName = "0.7.0-headtrack-optics"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
