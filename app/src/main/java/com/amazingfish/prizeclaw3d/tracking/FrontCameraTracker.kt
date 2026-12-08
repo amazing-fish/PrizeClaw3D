@@ -628,7 +628,9 @@ class FrontCameraTracker(
                 trackingMode = solved.trackingMode,
                 yawDeg = solved.yawDeg,
                 rayNoiseScale = solved.rayNoiseScale,
-                depthNoiseScale = solved.depthNoiseScale
+                depthNoiseScale = solved.depthNoiseScale,
+                arrivalTimestampNanos = resultBootNanos,
+                pitchDeg = solved.pitchDeg
             )
             telemetry.quality.onCameraResult(meta.exposureMidpointBootNanos, resultBootNanos)
             telemetry.recordTrackingFrame(
