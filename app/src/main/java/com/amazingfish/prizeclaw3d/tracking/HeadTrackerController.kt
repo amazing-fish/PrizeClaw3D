@@ -113,6 +113,8 @@ class HeadTrackerController(
         cameraTracker.setPreferredDelegate(pref)
     }
 
+    fun vioSelfCalSnapshot(): VioCameraSelfCalibrator.Snapshot = cameraTracker.vioSelfCalSnapshot()
+
     fun startTraceRecording(
         targetFile: File,
         onComplete: (TrackingTraceRecorder.FinishSummary?, Throwable?) -> Unit

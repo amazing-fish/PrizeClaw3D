@@ -550,24 +550,29 @@ object TrackingTraceReplayer {
         val frames: List<ReplayedFrame>,
         val solverModes: List<EyeTrackingMode>,
         val calibratorSampleCount: Int,
-        val rejectedOutlierCount: Int = 0
+        val rejectedOutlierCount: Int = 0,
+        val vioKfx: Float = 1.0f,
+        val vioKfy: Float = 1.0f,
+        val vioLagMs: Float = 0.0f
     )
 
     /**
      * Replays a [TrackingTraceCodec.ParsedTrace] in chronological delivery order:
      *  - Gyro events are pushed at their `timestampBootNanos`.
      *  - Camera events are DELIVERED to `HeadPoseFusion` at `arrivalBootNanos` (simulating real
-     *    35-55ms pipeline latency!) while tagged with their true exposure midpoint `timestampBootNanos`.
+     *    35-55ms pipeline latency!) while tagged with their calibrated exposure midpoint.
      *  - Render frames sample `HeadPoseFusion.sampleForRender(tRender)` at each `RenderEvent`
      *    timestamp (or synthetic 60fps timestamps if the trace has no explicit render events).
      */
     fun replay(
         trace: TrackingTraceCodec.ParsedTrace,
-        renderTimestampsNanos: List<Long>? = null
+        renderTimestampsNanos: List<Long>? = null,
+        enableVioSelfCal: Boolean = true
     ): ReplayOutput {
         val meta = requireNotNull(trace.meta) { "Trace must include a meta header" }
         val rawGyro = RawGyroRingBuffer(capacity = RawGyroRingBuffer.DEFAULT_CAPACITY)
         val calibrator = UserFaceCalibrator()
+        val vioSelfCal = VioCameraSelfCalibrator()
         val fusion = HeadPoseFusion(rawGyroBuffer = rawGyro)
 
         val scheduled = ArrayList<Pair<Long, Any>>(trace.events.size + (renderTimestampsNanos?.size ?: 0))
@@ -603,6 +608,7 @@ object TrackingTraceReplayer {
 
         val outFrames = ArrayList<ReplayedFrame>(1024)
         val modes = ArrayList<EyeTrackingMode>(512)
+        var lastAdjExpNs = 0L
 
         for ((_, item) in scheduled) {
             when (item) {
@@ -612,10 +618,39 @@ object TrackingTraceReplayer {
                 is TrackingTraceCodec.TraceEvent.CameraEvent -> {
                     val obs = item.observation
                     if (obs == null) {
-                        fusion.onFaceLost(item.timestampBootNanos)
+                        vioSelfCal.onFaceLost()
+                        val rawExp = item.timestampBootNanos
+                        val adjExp = if (enableVioSelfCal) vioSelfCal.adjustExposureNanos(rawExp) else rawExp
+                        fusion.onFaceLost(if (lastAdjExpNs > 0L && adjExp <= lastAdjExpNs) lastAdjExpNs else adjExp)
                     } else {
+                        if (enableVioSelfCal) {
+                            vioSelfCal.onObservation(
+                                expBootNanos = item.timestampBootNanos,
+                                rawObs = obs,
+                                nominalIntrinsics = meta.intrinsics,
+                                imageHorizontallyMirrored = meta.imageHorizontallyMirrored,
+                                rawGyroBuffer = rawGyro
+                            )
+                        }
+                        val effIntrinsics = if (enableVioSelfCal) {
+                            vioSelfCal.adjustIntrinsics(meta.intrinsics)
+                        } else {
+                            meta.intrinsics
+                        }
+                        val rawAdjExp = if (enableVioSelfCal) {
+                            vioSelfCal.adjustExposureNanos(item.timestampBootNanos)
+                        } else {
+                            item.timestampBootNanos
+                        }
+                        val effExpNs = if (lastAdjExpNs > 0L && rawAdjExp <= lastAdjExpNs) {
+                            lastAdjExpNs + 1_000_000L
+                        } else {
+                            rawAdjExp
+                        }
+                        lastAdjExpNs = effExpNs
+
                         val solved = EyePositionSolver.solveWithCranialPnP(
-                            intrinsics = meta.intrinsics,
+                            intrinsics = effIntrinsics,
                             obs = obs,
                             calibrator = calibrator,
                             cameraOffsetFromScreenMeters = meta.cameraOffsetMeters,
@@ -627,7 +662,7 @@ object TrackingTraceReplayer {
                             fusion.onCameraEyeSample(
                                 rawEyeScreenMeters = solved.eyeScreenMeters,
                                 confidence = solved.confidence,
-                                frameTimestampNanos = item.timestampBootNanos,
+                                frameTimestampNanos = effExpNs,
                                 deviceQuatAtFrame = null,
                                 trackingMode = solved.trackingMode,
                                 yawDeg = solved.yawDeg,
@@ -637,7 +672,8 @@ object TrackingTraceReplayer {
                                 pitchDeg = solved.pitchDeg
                             )
                         } else {
-                            fusion.onFaceLost(item.timestampBootNanos)
+                            vioSelfCal.onFaceLost()
+                            fusion.onFaceLost(effExpNs)
                         }
                     }
                 }
@@ -660,11 +696,15 @@ object TrackingTraceReplayer {
             }
         }
 
+        val vioSnap = vioSelfCal.snapshot()
         return ReplayOutput(
             frames = outFrames,
             solverModes = modes,
             calibratorSampleCount = calibrator.frontalSampleCount,
-            rejectedOutlierCount = fusion.rejectedOutlierCount()
+            rejectedOutlierCount = fusion.rejectedOutlierCount(),
+            vioKfx = vioSnap.kfx,
+            vioKfy = vioSnap.kfy,
+            vioLagMs = vioSnap.lagOffsetMs
         )
     }
 

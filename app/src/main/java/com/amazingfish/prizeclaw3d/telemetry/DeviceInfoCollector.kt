@@ -85,6 +85,16 @@ object DeviceInfoCollector {
             requestedAnalysisSize = camera?.requestedAnalysisSize ?: "n/a",
             actualAnalysisSize = camera?.actualAnalysisSize ?: "n/a",
             mediaPipeDelegate = camera?.delegate ?: "n/a",
+            activeArraySize = camera?.activeArraySize ?: "n/a",
+            physicalSizeMm = camera?.physicalSizeMm ?: "n/a",
+            focalLengthMm = camera?.focalLengthMm ?: Float.NaN,
+            zoomRatioRange = camera?.zoomRatioRange ?: "n/a",
+            timestampSource = camera?.timestampSource ?: "n/a",
+            cropRegion = camera?.cropRegion ?: "n/a",
+            zoomRatio = camera?.zoomRatio ?: 1.0f,
+            vioKfx = camera?.vioKfx ?: 1.0f,
+            vioKfy = camera?.vioKfy ?: 1.0f,
+            vioLagMs = camera?.vioLagMs ?: 0.0f,
             thermal = thermalStatusName(context)
         )
     }

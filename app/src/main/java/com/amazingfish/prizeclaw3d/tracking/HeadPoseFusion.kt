@@ -309,6 +309,13 @@ class HeadPoseFusion(
     private val maxDegradedVisualRaySpeedRadPerSec = 0.38f
     private val degradedVisualTauFloorSec = 0.065f
     private val recoveryDampDurationSec = 0.25f
+    // Floor stays above KooimaProjection.PHYSICAL_MIN_EYE_Z_M (0.10m) so wide-angle
+    // EDGE_HOLD gyro rotations up to 56 deg (Z = R * cos(56 deg)) preserve pure rigid rotation,
+    // while camera filter Z keeps 0.22m floor and clampSafeEye preserves 3D radius >= 0.22m.
+    private val minSafeEyeZMeters = 0.12f
+    private val minSafeEyeRadiusMeters = 0.22f
+    private val minFilterZMeters = 0.22f
+    private val maxSafeEyeZMeters = 0.90f
 
     @Synchronized
     fun rejectedOutlierCount(): Int = totalRejectedOutliers
@@ -354,14 +361,14 @@ class HeadPoseFusion(
     }
 
     private fun resetFiltersTo(eye: Vec3) {
-        val z = eye.z.coerceIn(0.20f, 1.00f)
+        val z = eye.z.coerceIn(minSafeEyeZMeters, 1.00f)
         kfRx.reset(eye.x / z)
         kfRy.reset(eye.y / z)
         kfInvZ.reset(1f / z)
     }
 
     private fun snapFiltersTo(eye: Vec3) {
-        val z = eye.z.coerceIn(0.20f, 1.00f)
+        val z = eye.z.coerceIn(minSafeEyeZMeters, 1.00f)
         kfRx.snapTo(eye.x / z)
         kfRy.snapTo(eye.y / z)
         kfInvZ.snapTo(1f / z)
@@ -370,7 +377,8 @@ class HeadPoseFusion(
     @Synchronized
     fun lastDepthMetersOrNull(): Float? {
         if (!hasEverTracked || !kfInvZ.initialized) return null
-        return (1f / kfInvZ.x.coerceIn(1.0f, 5.0f)).coerceIn(0.22f, 0.90f)
+        return (1f / kfInvZ.x.coerceIn(1f / maxSafeEyeZMeters, 1f / minFilterZMeters))
+            .coerceIn(minFilterZMeters, maxSafeEyeZMeters)
     }
 
     @Synchronized
@@ -414,7 +422,7 @@ class HeadPoseFusion(
         val safeArrivalNanos = maxOf(arrivalTimestampNanos, frameTimestampNanos)
         val pipelineLatSec = ((safeArrivalNanos - frameTimestampNanos) * 1e-9).toFloat().coerceIn(0f, 1.0f)
 
-        val rawZ = clampedRaw.z.coerceIn(0.20f, 1.00f)
+        val rawZ = clampedRaw.z.coerceIn(minSafeEyeZMeters, 1.00f)
         val obsRx = clampedRaw.x / rawZ
         val obsRy = clampedRaw.y / rawZ
         val obsInvZ = 1f / rawZ
@@ -463,7 +471,7 @@ class HeadPoseFusion(
         } else {
             prevEye
         }
-        val rz = rotatedPrev.z.coerceIn(0.20f, 1.00f)
+        val rz = rotatedPrev.z.coerceIn(minSafeEyeZMeters, 1.00f)
         val baseRx = rotatedPrev.x / rz
         val baseRy = rotatedPrev.y / rz
         val baseInvZ = 1f / rz
@@ -536,7 +544,7 @@ class HeadPoseFusion(
         val rayActivity = ((maxOf(zRx, zRy) - 2.0f) / 2.5f).coerceIn(0f, 1f)
         kfInvZ.predictAndUpdate(dtSec, obsInvZ, effDepthNoise, 0f)
 
-        kfInvZ.x = kfInvZ.x.coerceIn(1f / 0.90f, 1f / 0.22f)
+        kfInvZ.x = kfInvZ.x.coerceIn(1f / maxSafeEyeZMeters, 1f / minFilterZMeters)
         kfRx.x = kfRx.x.coerceIn(-maxTanAngle, maxTanAngle)
         kfRy.x = kfRy.x.coerceIn(-maxTanAngle, maxTanAngle)
 
@@ -700,7 +708,7 @@ class HeadPoseFusion(
             0f
         }
         // Zero forward velocity extrapolation on inverse depth so monocular Z jitter stays silent.
-        val invZExtrapolated = kfInvZ.x.coerceIn(1f / 0.90f, 1f / 0.22f)
+        val invZExtrapolated = kfInvZ.x.coerceIn(1f / maxSafeEyeZMeters, 1f / minFilterZMeters)
         val zAtExp = 1f / invZExtrapolated
         val eyeAtExp = clampSafeEye(Vec3(rxExtrapolated * zAtExp, ryExtrapolated * zAtExp, zAtExp))
 
@@ -796,7 +804,7 @@ class HeadPoseFusion(
         val smoothTimeSec = healthyTau + (maxOf(healthyTau, degradedVisualTauFloorSec) - healthyTau) * (1f - predictionTrust)
         val maxRaySpeed = maxDegradedVisualRaySpeedRadPerSec +
             (maxHealthyVisualRaySpeedRadPerSec - maxDegradedVisualRaySpeedRadPerSec) * predictionTrust
-        val depthRef = gyroForwardedCurrent.z.coerceIn(0.20f, 0.90f)
+        val depthRef = gyroForwardedCurrent.z.coerceIn(minSafeEyeZMeters, maxSafeEyeZMeters)
         val maxVisualSpeedMps = maxRaySpeed * depthRef
 
         val targetEye: Vec3 = when (state) {
@@ -913,7 +921,7 @@ class HeadPoseFusion(
     }
 
     private fun reconstructEyeFromFilters(): Vec3 {
-        val z = (1f / kfInvZ.x.coerceIn(1f / 0.90f, 1f / 0.22f))
+        val z = (1f / kfInvZ.x.coerceIn(1f / maxSafeEyeZMeters, 1f / minFilterZMeters))
         return Vec3(kfRx.x * z, kfRy.x * z, z)
     }
 
@@ -987,10 +995,17 @@ class HeadPoseFusion(
     }
 
     private fun clampSafeEye(eye: Vec3): Vec3 {
-        val z = eye.z.coerceIn(0.22f, 0.90f)
+        var z = eye.z.coerceIn(minSafeEyeZMeters, maxSafeEyeZMeters)
         val maxLateral = z * maxTanAngle
-        val x = eye.x.coerceIn(-maxLateral, maxLateral)
-        val y = eye.y.coerceIn(-maxLateral, maxLateral)
+        var x = eye.x.coerceIn(-maxLateral, maxLateral)
+        var y = eye.y.coerceIn(-maxLateral, maxLateral)
+        val r = sqrt(x * x + y * y + z * z)
+        if (r in 1e-6f..minSafeEyeRadiusMeters) {
+            val scale = minSafeEyeRadiusMeters / r
+            x *= scale
+            y *= scale
+            z *= scale
+        }
         return Vec3(x, y, z)
     }
 }

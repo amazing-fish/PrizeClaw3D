@@ -1,6 +1,7 @@
 package com.amazingfish.prizeclaw3d
 
 import com.amazingfish.prizeclaw3d.tracking.DeviceCalibrationMath
+import com.amazingfish.prizeclaw3d.tracking.SensorCropRect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -105,5 +106,59 @@ class DeviceCalibrationTest {
         assertEquals(full.fx / full.imageWidthPx, scaled.fx / scaled.imageWidthPx, 1e-5f)
         assertEquals(full.fy / full.imageHeightPx, scaled.fy / scaled.imageHeightPx, 1e-5f)
         assertEquals(full.calibratedFromLensIntrinsic, scaled.calibratedFromLensIntrinsic)
+    }
+
+    @Test
+    fun cropRegionScalesFocalLengthProportionally() {
+        val uncropped = DeviceCalibrationMath.mapSensorIntrinsicsToAnalysisImage(
+            activeArrayWidth = 1920,
+            activeArrayHeight = 1440,
+            lensIntrinsic5 = floatArrayOf(1500f, 1500f, 960f, 720f, 0f),
+            focalLengthMm = 2.8f,
+            sensorWidthMm = 4.0f,
+            sensorHeightMm = 3.0f,
+            bufferWidthPx = 640,
+            bufferHeightPx = 480,
+            rotationDegrees = 270
+        )
+        // Centered 1.33x SCALER_CROP_REGION on 1920x1440 active array -> ~1444x1083.
+        val cropW = (1920.0 / 1.33).toInt()
+        val cropH = (1440.0 / 1.33).toInt()
+        val left = (1920 - cropW) / 2
+        val top = (1440 - cropH) / 2
+        val cropped = DeviceCalibrationMath.mapSensorIntrinsicsToAnalysisImage(
+            activeArrayWidth = 1920,
+            activeArrayHeight = 1440,
+            lensIntrinsic5 = floatArrayOf(1500f, 1500f, 960f, 720f, 0f),
+            focalLengthMm = 2.8f,
+            sensorWidthMm = 4.0f,
+            sensorHeightMm = 3.0f,
+            bufferWidthPx = 640,
+            bufferHeightPx = 480,
+            rotationDegrees = 270,
+            cropRegion = SensorCropRect(left, top, left + cropW, top + cropH)
+        )
+        assertEquals(uncropped.fx * 1.33f, cropped.fx, 1.5f)
+        assertEquals(uncropped.fy * 1.33f, cropped.fy, 1.5f)
+        assertEquals(240f, cropped.cx, 1.0f)
+        assertEquals(320f, cropped.cy, 1.0f)
+    }
+
+    @Test
+    fun uncalibratedNonSquarePhysicalSizeNormalizesToSquarePixels() {
+        // Reproduces OEM metadata where sensorWidthMm/sensorHeightMm disagrees by 10% with 4:3 active array.
+        val intr = DeviceCalibrationMath.mapSensorIntrinsicsToAnalysisImage(
+            activeArrayWidth = 3264,
+            activeArrayHeight = 2448,
+            lensIntrinsic5 = null,
+            focalLengthMm = 2.8f,
+            sensorWidthMm = 3.60f,
+            sensorHeightMm = 2.97f,
+            bufferWidthPx = 640,
+            bufferHeightPx = 480,
+            rotationDegrees = 270
+        )
+        assertFalse(intr.calibratedFromLensIntrinsic)
+        assertEquals(intr.fx, intr.fy, 0.05f)
     }
 }

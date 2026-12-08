@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.os.Build
 import android.os.SystemClock
 import android.os.Trace
 import android.util.Log
@@ -85,7 +86,9 @@ class FrontCameraTracker(
 
     private data class CaptureExposureMeta(
         val exposureTimeNanos: Long,
-        val captureCompletedBootNanos: Long
+        val captureCompletedBootNanos: Long,
+        val cropRegion: SensorCropRect? = null,
+        val zoomRatio: Float = 1.0f
     )
 
     private data class PendingFrameMeta(
@@ -124,9 +127,15 @@ class FrontCameraTracker(
     private val exposureBySensorTs = ConcurrentHashMap<Long, CaptureExposureMeta>()
     @Volatile
     private var lastKnownExposureNanos: Long = 10_000_000L
+    @Volatile
+    private var lastKnownCropRegion: SensorCropRect? = null
+    @Volatile
+    private var lastKnownZoomRatio: Float = 1.0f
     private val cameraClockCalibrator = ClockDomainCalibrator()
     private val faceCalibrator = UserFaceCalibrator()
+    private val vioSelfCalibrator = VioCameraSelfCalibrator()
     private var lastSubmittedTimestampMs = 0L
+    private var lastAdjustedExposureBootNanos = 0L
 
     // Reused RGBA buffers + ping-pong upright Bitmaps on the camera executor (zero GC & zero race).
     private var reusableRawBitmap: Bitmap? = null
@@ -143,6 +152,8 @@ class FrontCameraTracker(
     }
 
     fun isFaceCalibrated(): Boolean = faceCalibrator.isCalibrated()
+
+    fun vioSelfCalSnapshot(): VioCameraSelfCalibrator.Snapshot = vioSelfCalibrator.snapshot()
 
     fun preferredDelegate(): PreferredDelegate = preferredDelegate
 
@@ -175,7 +186,18 @@ class FrontCameraTracker(
         val actualAnalysisSize: String,
         val delegate: String,
         /** AE target fps range requested by [AeFpsRangePicker] ("default" = HAL default). */
-        val aeSelectedRange: String = "default"
+        val aeSelectedRange: String = "default",
+        val activeArraySize: String = "n/a",
+        val physicalSizeMm: String = "n/a",
+        val focalLengthMm: Float = Float.NaN,
+        val zoomRatioRange: String = "n/a",
+        val timestampSource: String = "n/a",
+        val cropRegion: String = "n/a",
+        val zoomRatio: Float = 1.0f,
+        val vioKfx: Float = 1.0f,
+        val vioKfy: Float = 1.0f,
+        val vioLagMs: Float = 0.0f,
+        val vioSamples: Int = 0
     )
 
     @Volatile
@@ -187,6 +209,7 @@ class FrontCameraTracker(
     fun runtimeInfo(): CameraRuntimeInfo {
         val profile = hardwareProfile
         val override = cameraOffsetOverrideMeters
+        val vioSnap = vioSelfCalibrator.snapshot()
         return CameraRuntimeInfo(
             cameraId = profile?.cameraId ?: "n/a",
             cameraOffsetMeters = override ?: profile?.cameraOffsetFromScreenCenterMeters ?: Vec3.ZERO,
@@ -200,7 +223,18 @@ class FrontCameraTracker(
             requestedAnalysisSize = "${TARGET_ANALYSIS_SIZE.width}x${TARGET_ANALYSIS_SIZE.height}",
             actualAnalysisSize = actualAnalysisSize,
             delegate = activeDelegateName,
-            aeSelectedRange = aeSelectedRange
+            aeSelectedRange = aeSelectedRange,
+            activeArraySize = profile?.let { "${it.activeArrayWidth}x${it.activeArrayHeight}" } ?: "n/a",
+            physicalSizeMm = profile?.let { String.format(java.util.Locale.US, "%.2fx%.2f", it.sensorWidthMm, it.sensorHeightMm) } ?: "n/a",
+            focalLengthMm = profile?.focalLengthMm ?: Float.NaN,
+            zoomRatioRange = profile?.zoomRatioRange ?: "n/a",
+            timestampSource = profile?.timestampSource ?: "n/a",
+            cropRegion = lastKnownCropRegion?.toCompactString() ?: "n/a",
+            zoomRatio = lastKnownZoomRatio,
+            vioKfx = vioSnap.kfx,
+            vioKfy = vioSnap.kfy,
+            vioLagMs = vioSnap.lagOffsetMs,
+            vioSamples = vioSnap.sampleCount
         )
     }
 
@@ -214,6 +248,10 @@ class FrontCameraTracker(
         inFlight.set(false)
         inFlightStartedBootNanos = 0L
         cameraClockCalibrator.reset()
+        vioSelfCalibrator.reset()
+        lastAdjustedExposureBootNanos = 0L
+        lastKnownCropRegion = null
+        lastKnownZoomRatio = 1.0f
         exposureBySensorTs.clear()
         hardwareProfile = AndroidDeviceCalibration.readFrontCameraProfile(context, screenSpec)
         cameraExecutor = Executors.newSingleThreadExecutor { r ->
@@ -357,11 +395,30 @@ class FrontCameraTracker(
                     if (exposureNs in 100_000L..120_000_000L) {
                         lastKnownExposureNanos = exposureNs
                     }
+                    val cropRect = result.get(CaptureResult.SCALER_CROP_REGION)?.let {
+                        SensorCropRect(it.left, it.top, it.right, it.bottom)
+                    }
+                    if (cropRect != null) {
+                        lastKnownCropRegion = cropRect
+                    }
+                    val zoomRatio = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: 1.0f
+                    } else {
+                        1.0f
+                    }
+                    if (zoomRatio.isFinite() && zoomRatio > 0f) {
+                        lastKnownZoomRatio = zoomRatio
+                    }
                     val bootNow = SystemClock.elapsedRealtimeNanos()
                     if (exposureBySensorTs.size > 24) {
                         exposureBySensorTs.clear()
                     }
-                    exposureBySensorTs[sensorTs] = CaptureExposureMeta(exposureNs, bootNow)
+                    exposureBySensorTs[sensorTs] = CaptureExposureMeta(
+                        exposureTimeNanos = exposureNs,
+                        captureCompletedBootNanos = bootNow,
+                        cropRegion = cropRect,
+                        zoomRatio = zoomRatio
+                    )
                 }
             }
         )
@@ -518,6 +575,8 @@ class FrontCameraTracker(
             }
             actualAnalysisSize = "${width}x${height}@${rotationDegrees}->${uprightBmp.width}x${uprightBmp.height}"
 
+            val cropRect = expMeta?.cropRegion ?: lastKnownCropRegion
+            val zoomRatio = expMeta?.zoomRatio ?: lastKnownZoomRatio
             val profile = hardwareProfile
             val rawIntrinsics = if (profile != null) {
                 DeviceCalibrationMath.mapSensorIntrinsicsToAnalysisImage(
@@ -529,7 +588,9 @@ class FrontCameraTracker(
                     sensorHeightMm = profile.sensorHeightMm,
                     bufferWidthPx = width,
                     bufferHeightPx = height,
-                    rotationDegrees = rotationDegrees
+                    rotationDegrees = rotationDegrees,
+                    cropRegion = cropRect,
+                    zoomRatio = zoomRatio
                 )
             } else {
                 val approxF = uprightBmp.width * 0.90f
@@ -623,6 +684,7 @@ class FrontCameraTracker(
                 exposureTimeNanos = meta.exposureTimeNanos,
                 observation = null
             )
+            vioSelfCalibrator.onFaceLost()
             fusion.onFaceLost(meta.exposureMidpointBootNanos)
             telemetry.recordTrackingFrame(
                 timestampNanos = resultBootNanos,
@@ -699,12 +761,28 @@ class FrontCameraTracker(
             observation = obs
         )
 
+        vioSelfCalibrator.onObservation(
+            expBootNanos = meta.exposureMidpointBootNanos,
+            rawObs = obs,
+            nominalIntrinsics = meta.intrinsics,
+            imageHorizontallyMirrored = mirrorHorizontalX,
+            rawGyroBuffer = rawGyroRingBuffer
+        )
+        val effIntrinsics = vioSelfCalibrator.adjustIntrinsics(meta.intrinsics)
+        val adjExpNs = vioSelfCalibrator.adjustExposureNanos(meta.exposureMidpointBootNanos)
+        val effExpNs = if (lastAdjustedExposureBootNanos > 0L && adjExpNs <= lastAdjustedExposureBootNanos) {
+            lastAdjustedExposureBootNanos + 1_000_000L
+        } else {
+            adjExpNs
+        }
+        lastAdjustedExposureBootNanos = effExpNs
+
         val camOffset = cameraOffsetOverrideMeters
             ?: hardwareProfile?.cameraOffsetFromScreenCenterMeters
             ?: Vec3.ZERO
 
         val solved = EyePositionSolver.solveWithCranialPnP(
-            intrinsics = meta.intrinsics,
+            intrinsics = effIntrinsics,
             obs = obs,
             calibrator = faceCalibrator,
             cameraOffsetFromScreenMeters = camOffset,
@@ -713,11 +791,11 @@ class FrontCameraTracker(
         )
 
         if (solved != null) {
-            val deviceQuatAtExposure = gyroRingBuffer.sampleAt(meta.exposureMidpointBootNanos)
+            val deviceQuatAtExposure = gyroRingBuffer.sampleAt(effExpNs)
             fusion.onCameraEyeSample(
                 rawEyeScreenMeters = solved.eyeScreenMeters,
                 confidence = solved.confidence,
-                frameTimestampNanos = meta.exposureMidpointBootNanos,
+                frameTimestampNanos = effExpNs,
                 deviceQuatAtFrame = deviceQuatAtExposure,
                 trackingMode = solved.trackingMode,
                 yawDeg = solved.yawDeg,
@@ -730,13 +808,14 @@ class FrontCameraTracker(
             telemetry.recordTrackingFrame(
                 timestampNanos = resultBootNanos,
                 usedForeshortening = solved.usedForeshorteningCompensation,
-                calibratedFromLensIntrinsic = meta.intrinsics.calibratedFromLensIntrinsic,
+                calibratedFromLensIntrinsic = effIntrinsics.calibratedFromLensIntrinsic,
                 delegateName = activeDelegateName,
                 gyroRateHz = rawGyroRingBuffer.estimatedRateHz(),
                 faceCalibrated = faceCalibrator.isCalibrated()
             )
         } else {
-            fusion.onFaceLost(meta.exposureMidpointBootNanos)
+            vioSelfCalibrator.onFaceLost()
+            fusion.onFaceLost(effExpNs)
         }
     }
 }
