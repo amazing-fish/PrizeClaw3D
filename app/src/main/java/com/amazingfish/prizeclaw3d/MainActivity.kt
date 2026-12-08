@@ -57,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRecordTrace: Button
     private lateinit var btnToggleSim: Button
     private lateinit var btnToggleHud: Button
+    private lateinit var btnToggleAudio: Button
     private lateinit var btnToggleDelegate: Button
 
     private lateinit var trackerController: HeadTrackerController
@@ -65,6 +66,7 @@ class MainActivity : AppCompatActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hudVisible = true
+    private var audioMuted = false
     private var touchSimEnabled = false
     private var simEyeMeters = Vec3(0f, 0.02f, 0.45f)
     private var cameraPermissionGranted = false
@@ -124,6 +126,7 @@ class MainActivity : AppCompatActivity() {
             btnRecordTrace = findViewById(R.id.btnRecordTrace)
             btnToggleSim = findViewById(R.id.btnToggleSim)
             btnToggleHud = findViewById(R.id.btnToggleHud)
+            btnToggleAudio = findViewById(R.id.btnToggleAudio)
 
             sessionController = GameSessionController(SharedPreferencesCollectionStore(this))
             lastSessionTickMs = SystemClock.uptimeMillis()
@@ -147,15 +150,24 @@ class MainActivity : AppCompatActivity() {
             }
 
             joystick.onMoveListener = { mx, mz ->
+                val prevStage = sessionController.snapshot().stage
                 if (sessionController.onJoystickInput(mx, mz)) {
                     filamentRenderer.setJoystickInput(mx, mz)
                 } else {
                     filamentRenderer.setJoystickInput(0f, 0f)
                 }
-                renderSessionUi(sessionController.snapshot())
+                val nextSnap = sessionController.snapshot()
+                if (prevStage == GameSessionController.SessionStage.INSERT_COIN &&
+                    nextSnap.stage == GameSessionController.SessionStage.AIMING
+                ) {
+                    filamentRenderer.playCoinInsertSound()
+                }
+                renderSessionUi(nextSnap)
             }
 
             btnDropClaw.setOnClickListener {
+                val prevStage = sessionController.snapshot().stage
+                val prevCredits = sessionController.snapshot().credits
                 when (sessionController.onPrimaryActionPressed()) {
                     GameSessionController.PhysicsCommand.TRIGGER_DROP -> {
                         filamentRenderer.setJoystickInput(0f, 0f)
@@ -167,7 +179,13 @@ class MainActivity : AppCompatActivity() {
                     }
                     GameSessionController.PhysicsCommand.NONE -> Unit
                 }
-                renderSessionUi(sessionController.snapshot())
+                val nextSnap = sessionController.snapshot()
+                if (prevStage == GameSessionController.SessionStage.INSERT_COIN &&
+                    (nextSnap.stage == GameSessionController.SessionStage.AIMING || nextSnap.credits > prevCredits)
+                ) {
+                    filamentRenderer.playCoinInsertSound()
+                }
+                renderSessionUi(nextSnap)
             }
 
             btnResetJitter.setOnClickListener {
@@ -195,6 +213,12 @@ class MainActivity : AppCompatActivity() {
                 hudVisible = !hudVisible
                 hudCard.visibility = if (hudVisible) View.VISIBLE else View.GONE
                 btnToggleHud.setText(if (hudVisible) R.string.hud_toggle_hide else R.string.hud_toggle_show)
+            }
+
+            btnToggleAudio.setOnClickListener {
+                audioMuted = !audioMuted
+                filamentRenderer.setAudioMuted(audioMuted)
+                btnToggleAudio.setText(if (audioMuted) R.string.btn_sfx_off else R.string.btn_sfx_on)
             }
 
             // MediaPipe GPU/CPU delegate toggle (Issue #15): always start on faster GPU; session-only A/B toggle.
@@ -426,6 +450,7 @@ class MainActivity : AppCompatActivity() {
                 android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("+5 Coins") { _, _ ->
+                filamentRenderer.playCoinInsertSound()
                 renderSessionUi(sessionController.grantFreeRefill())
             }
             .setOnDismissListener {
