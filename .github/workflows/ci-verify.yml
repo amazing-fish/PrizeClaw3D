@@ -61,7 +61,7 @@ jobs:
               assert m, f"Missing C++ constant {name}"
               return float(m.group(1))
           pairs = [
-              ("INNER_WIDTH", "INNER_WIDTH"),
+              ("INNER_WIDTH", "WIDTH"),
               ("MIN_Z", "MIN_Z"),
               ("MAX_Z", "MAX_Z"),
               ("FLOOR_Y", "FLOOR_Y"),
@@ -74,6 +74,8 @@ jobs:
           for kname, cname in pairs:
               kv, cv = parse_kt(kname), parse_cpp(cname)
               assert abs(kv - cv) < 1e-6, f"Cabinet contract drift: Kotlin {kname}={kv} != C++ {cname}={cv}"
+          assert abs(parse_cpp("DEPTH") - (parse_cpp("MAX_Z") - parse_cpp("MIN_Z"))) < 1e-6, \
+              "C++ CabinetDims::DEPTH must equal MAX_Z - MIN_Z"
           assert abs(parse_kt("OUTER_WIDTH") - (parse_kt("OUTER_FRONT_Z") - parse_kt("OUTER_BACK_Z"))) < 1e-6, \
               "Cabinet outer footprint must remain strictly 1:1 square (0.74m x 0.74m)"
           print("OK: Kotlin CabinetDimensions and C++ ClawWorld.h 1:1 contract verified.")

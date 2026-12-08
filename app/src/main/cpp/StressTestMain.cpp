@@ -34,6 +34,19 @@ struct SweepMetrics {
     double sumHubErrAtDrop = 0.0;
 };
 
+// Portable cross-stdlib deterministic Gaussian pair (Box-Muller over raw mt19937 uint32 bits).
+// Avoids libstdc++/libc++ std::normal_distribution implementation drift across GCC 13 vs GCC 15.
+inline void sampleDeterministicGaussianPair(std::mt19937& rng, float sigma, float& outX, float& outZ) {
+    constexpr double kInv2Pow32 = 1.0 / 4294967296.0;
+    constexpr double kTwoPi = 6.28318530717958647692;
+    const double u1 = (static_cast<double>(rng()) + 0.5) * kInv2Pow32;
+    const double u2 = (static_cast<double>(rng()) + 0.5) * kInv2Pow32;
+    const double r = std::sqrt(-2.0 * std::log(u1)) * static_cast<double>(sigma);
+    const double theta = kTwoPi * u2;
+    outX = static_cast<float>(r * std::cos(theta));
+    outZ = static_cast<float>(r * std::sin(theta));
+}
+
 bool runSkillSweep(
     ClawWorld& world,
     int cycles,
@@ -42,7 +55,6 @@ bool runSkillSweep(
     SweepMetrics& out
 ) {
     std::mt19937 rng(rngSeed);
-    std::normal_distribution<float> aimError(0.0f, aimSigmaMeters);
     RenderSnapshot snap{};
 
     world.resetAllPlushies(rngSeed ^ 0x55AA1234u);
@@ -69,8 +81,11 @@ bool runSkillSweep(
 
         const Vec3f targetPos = world.getPlushPosition(targetPlush);
         const float startY = targetPos.y;
-        const float aimX = targetPos.x + aimError(rng);
-        const float aimZ = targetPos.z + aimError(rng);
+        float errX = 0.0f;
+        float errZ = 0.0f;
+        sampleDeterministicGaussianPair(rng, aimSigmaMeters, errX, errZ);
+        const float aimX = targetPos.x + errX;
+        const float aimZ = targetPos.z + errZ;
 
         world.setGantryTarget(aimX, aimZ);
         for (int step = 0; step < 360; ++step) {
