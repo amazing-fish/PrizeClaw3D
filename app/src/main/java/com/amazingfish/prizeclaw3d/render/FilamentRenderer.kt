@@ -11,6 +11,7 @@ import com.amazingfish.prizeclaw3d.math.KooimaProjection
 import com.amazingfish.prizeclaw3d.math.ProjectionMode
 import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.physics.SpringBoneSolver
+import com.amazingfish.prizeclaw3d.telemetry.ChoreographerFrameGate
 import com.amazingfish.prizeclaw3d.telemetry.FramePacing
 import com.amazingfish.prizeclaw3d.telemetry.MonoToBootClock
 import com.amazingfish.prizeclaw3d.telemetry.QualityTelemetry
@@ -196,21 +197,40 @@ class FilamentRenderer(
         onScreenSpecUpdated(spec)
     }
 
-    private var lastProcessedChoreographerNanos = Long.MIN_VALUE
+    private val frameGate = ChoreographerFrameGate()
+    private var lastDoFrameCallbackBootNanos = 0L
 
     fun resume() {
         if (isRunning) return
         isRunning = true
-        lastFrameNanos = SystemClock.elapsedRealtimeNanos()
-        lastProcessedChoreographerNanos = Long.MIN_VALUE
+        val now = SystemClock.elapsedRealtimeNanos()
+        lastFrameNanos = now
+        lastDoFrameCallbackBootNanos = now
+        frameGate.reset()
         choreographer.removeFrameCallback(this)
         choreographer.postFrameCallback(this)
     }
 
     fun pause() {
         isRunning = false
-        lastProcessedChoreographerNanos = Long.MIN_VALUE
+        lastDoFrameCallbackBootNanos = 0L
+        frameGate.reset()
         choreographer.removeFrameCallback(this)
+    }
+
+    /**
+     * Self-heals the Choreographer loop if an OEM display-mode glitch stalls callbacks for > 500ms.
+     */
+    fun ensureLoopAlive(nowBootNanos: Long = SystemClock.elapsedRealtimeNanos()) {
+        if (isRunning &&
+            lastDoFrameCallbackBootNanos > 0L &&
+            (nowBootNanos - lastDoFrameCallbackBootNanos) > 500_000_000L
+        ) {
+            lastDoFrameCallbackBootNanos = nowBootNanos
+            frameGate.reset()
+            choreographer.removeFrameCallback(this)
+            choreographer.postFrameCallback(this)
+        }
     }
 
     fun destroy() {
@@ -229,14 +249,18 @@ class FilamentRenderer(
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!isRunning) return
-        if (frameTimeNanos <= lastProcessedChoreographerNanos) return
-        lastProcessedChoreographerNanos = frameTimeNanos
+        // Unconditionally strip duplicates and schedule the next vsync BEFORE any early-return
+        // so LTPO mode switches or transient null swapChains can never permanently kill rendering.
+        choreographer.removeFrameCallback(this)
         choreographer.postFrameCallback(this)
+
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        lastDoFrameCallbackBootNanos = nowNanos
+        if (!frameGate.shouldRender(frameTimeNanos, nowNanos)) return
 
         val sc = swapChain ?: return
         Trace.beginSection("FilamentDoFrame")
         try {
-            val nowNanos = SystemClock.elapsedRealtimeNanos()
             val dtSec = if (lastFrameNanos == 0L) {
                 1f / 60f
             } else {
@@ -285,8 +309,9 @@ class FilamentRenderer(
             // 4b. Telemetry v2 (Issue #6): latency stages, screen-space probe jitter, frame pacing.
             recordQualityTelemetry(frameTimeNanos, nowNanos, matrices, fused)
 
-            // 5. Render frame.
-            if (renderer.beginFrame(sc, frameTimeNanos)) {
+            // 5. Render frame with strictly monotonic timestamp for Filament.
+            val safeBeginFrameNanos = frameGate.monotonicBeginFrameNanos(frameTimeNanos)
+            if (renderer.beginFrame(sc, safeBeginFrameNanos)) {
                 renderer.render(view)
                 renderer.endFrame()
             }

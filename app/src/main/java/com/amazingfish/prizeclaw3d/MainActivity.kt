@@ -89,6 +89,7 @@ class MainActivity : AppCompatActivity() {
     private val hudRefreshRunnable = object : Runnable {
         override fun run() {
             if (!initialized) return
+            filamentRenderer.ensureLoopAlive()
             updateHudAndGameUi()
             mainHandler.postDelayed(this, 100L)
         }
