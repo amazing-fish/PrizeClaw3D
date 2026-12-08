@@ -1,0 +1,127 @@
+name: "CI Verify (Optics, JVM Tests & Jolt Physics)"
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  jvm-optics-and-unit-tests:
+    name: "JVM Unit, Oblique Optics & 4-Trace Corpus Gates"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK 35 platform
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" >/dev/null
+
+      - name: Set up Gradle 8.8
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947
+        with:
+          gradle-version: "8.8"
+
+      - name: Verify CabinetDimensions Kotlin/C++ 1:1 contract sync
+        run: |
+          python3 - <<'EOF'
+          import re, pathlib, sys
+          kt = pathlib.Path("app/src/main/java/com/amazingfish/prizeclaw3d/render/CabinetDimensions.kt").read_text()
+          cpp = pathlib.Path("app/src/main/cpp/ClawWorld.h").read_text()
+          def parse_kt(name):
+              m = re.search(rf"const val {name}\s*:\s*Float\s*=\s*([+-]?[0-9.]+)f", kt)
+              assert m, f"Missing Kotlin constant {name}"
+              return float(m.group(1))
+          def parse_cpp(name):
+              m = re.search(rf"static constexpr float {name}\s*=\s*([+-]?[0-9.]+)f", cpp)
+              assert m, f"Missing C++ constant {name}"
+              return float(m.group(1))
+          pairs = [
+              ("INNER_WIDTH", "INNER_WIDTH"),
+              ("MIN_Z", "MIN_Z"),
+              ("MAX_Z", "MAX_Z"),
+              ("FLOOR_Y", "FLOOR_Y"),
+              ("TRAY_Y", "TRAY_Y"),
+              ("RAIL_Y", "RAIL_Y"),
+              ("CEIL_Y", "CEIL_Y"),
+              ("CHUTE_MAX_X", "CHUTE_MAX_X"),
+              ("CHUTE_MIN_Z", "CHUTE_MIN_Z"),
+          ]
+          for kname, cname in pairs:
+              kv, cv = parse_kt(kname), parse_cpp(cname)
+              assert abs(kv - cv) < 1e-6, f"Cabinet contract drift: Kotlin {kname}={kv} != C++ {cname}={cv}"
+          assert abs(parse_kt("OUTER_WIDTH") - (parse_kt("OUTER_FRONT_Z") - parse_kt("OUTER_BACK_Z"))) < 1e-6, \
+              "Cabinet outer footprint must remain strictly 1:1 square (0.74m x 0.74m)"
+          print("OK: Kotlin CabinetDimensions and C++ ClawWorld.h 1:1 contract verified.")
+          EOF
+
+      - name: Run full JVM test suite (including oblique optics & 4-trace corpus)
+        run: gradle testDebugUnitTest --no-daemon --console=plain
+
+      - name: Verify mandatory optical & trace regression suites executed
+        run: |
+          for suite in \
+            "com.amazingfish.prizeclaw3d.ObliqueProjectionInvariantTest" \
+            "com.amazingfish.prizeclaw3d.ProjectionLengthSolidificationTest" \
+            "com.amazingfish.prizeclaw3d.PhysicalWindowProjectionTest" \
+            "com.amazingfish.prizeclaw3d.KooimaProjectionTest" \
+            "com.amazingfish.prizeclaw3d.VioCameraSelfCalibratorTest" \
+            "com.amazingfish.prizeclaw3d.TraceCorpusRegressionTest" \
+            "com.amazingfish.prizeclaw3d.VerticalAimingCalculatorTest"
+          do
+            XML="app/build/test-results/testDebugUnitTest/TEST-${suite}.xml"
+            if [ ! -f "${XML}" ]; then
+              echo "::error::Mandatory test suite XML missing: ${XML}"
+              exit 1
+            fi
+            if grep -qE 'failures="[1-9]|errors="[1-9]' "${XML}"; then
+              echo "::error::Mandatory test suite failed: ${suite}"
+              exit 1
+            fi
+          done
+          echo "OK: All mandatory optical, projection, and 4-trace corpus suites passed."
+
+  cpp-headless-physics-stress:
+    name: "C++ Jolt 288-Cycle Headless Physics Gate"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Fetch JoltPhysics v5.2.0
+        run: bash scripts/fetch_jolt.sh
+
+      - name: Configure and build headless stress binary
+        run: |
+          cmake -S app/src/main/cpp -B build-headless -DBUILD_HEADLESS_TEST=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-headless --target prizeclaw_stress_test -j"$(nproc)"
+
+      - name: Run 288-cycle deterministic Jolt physics & skill-monotonicity gate
+        run: ./build-headless/prizeclaw_stress_test

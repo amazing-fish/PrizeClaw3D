@@ -40,7 +40,7 @@ object VioCalibrationKey {
         val swStr = if (sensorWidthMm.isFinite()) String.format(Locale.US, "%.3f", sensorWidthMm) else "nan"
         val shStr = if (sensorHeightMm.isFinite()) String.format(Locale.US, "%.3f", sensorHeightMm) else "nan"
         val calBit = if (calibratedFromLensIntrinsic) 1 else 0
-        return "v1|id=$cameraId|act=${activeArrayWidth}x${activeArrayHeight}|fl=$flStr|phys=${swStr}x${shStr}|cal=$calBit"
+        return "v2|id=$cameraId|act=${activeArrayWidth}x${activeArrayHeight}|fl=$flStr|phys=${swStr}x${shStr}|cal=$calBit"
     }
 
     fun fromProfile(profile: AndroidDeviceCalibration.FrontCameraHardwareProfile): String {
@@ -76,7 +76,8 @@ class InMemoryVioCalibrationStore : VioCalibrationStore {
 
 class SharedPreferencesVioCalibrationStore(context: Context) : VioCalibrationStore {
     companion object {
-        private const val PREFS_NAME = "prizeclaw_vio_cal_v1"
+        // v2 schema invalidates any pre-v1.1.1 entries that could have been drifted by combined head+phone gameplay.
+        private const val PREFS_NAME = "prizeclaw_vio_cal_v2"
         private const val SUFFIX_KF = "__kf"
         private const val SUFFIX_LAG = "__lag"
         private const val SUFFIX_TS = "__ts"
