@@ -180,16 +180,14 @@ class MainActivity : AppCompatActivity() {
                 applyProjectionMode(filamentRenderer.projectionMode.next(), persist = true)
             }
 
-            // MediaPipe GPU/CPU delegate toggle (Issue #15): allows on-device GPU vs CPU A/B.
+            // MediaPipe GPU/CPU delegate toggle (Issue #15): always start on faster GPU; session-only A/B toggle.
             btnToggleDelegate = findViewById(R.id.btnToggleDelegate)
             applyPreferredDelegate(
-                com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate.fromPersisted(
-                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(PREF_MP_DELEGATE, null)
-                ),
+                com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate.GPU,
                 persist = false
             )
             btnToggleDelegate.setOnClickListener {
-                applyPreferredDelegate(trackerController.preferredDelegate().next(), persist = true)
+                applyPreferredDelegate(trackerController.preferredDelegate().next(), persist = false)
             }
 
             // Touch-drag eye simulation on open viewport when Touch Sim mode is active
@@ -353,7 +351,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyPreferredDelegate(
         pref: com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate,
-        persist: Boolean
+        @Suppress("UNUSED_PARAMETER") persist: Boolean = false
     ) {
         trackerController.setPreferredDelegate(pref)
         btnToggleDelegate.setText(
@@ -362,11 +360,6 @@ class MainActivity : AppCompatActivity() {
                 com.amazingfish.prizeclaw3d.tracking.FrontCameraTracker.PreferredDelegate.CPU -> R.string.btn_delegate_cpu
             }
         )
-        if (persist) {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putString(PREF_MP_DELEGATE, pref.name)
-                .apply()
-        }
     }
 
     private fun setTouchSimMode(enabled: Boolean) {
@@ -544,6 +537,5 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         const val PREFS_NAME = "prizeclaw3d_prefs"
         const val PREF_PROJECTION_MODE = "projection_mode"
-        const val PREF_MP_DELEGATE = "mp_delegate"
     }
 }

@@ -158,16 +158,19 @@ class HeadPoseFusion(
 
             val innov = meas - xPred
             val sigmaR = baseMeasSigma * measNoiseScale.coerceAtLeast(0.5f)
-            var rVar = sigmaR * sigmaR
+            val baseRVar = sigmaR * sigmaR
 
             val absInnov = abs(innov)
+            // Compute normalized innovation Z BEFORE Huber inflation so fast head sweeps immediately
+            // unlock moving process noise Q instead of stalling kfRx/kfRy in stationary mode.
+            val roughS = p00 + 2f * dt * p01 + dt * dt * p11 + baseRVar
+            val roughZ = absInnov / sqrt(roughS.coerceAtLeast(1e-10f))
+
+            var rVar = baseRVar
             if (absInnov > huberThreshold) {
                 val ratio = absInnov / huberThreshold
-                rVar *= (ratio * ratio).coerceAtMost(64f)
+                rVar *= (ratio * ratio).coerceAtMost(16f)
             }
-
-            val roughS = p00 + 2f * dt * p01 + dt * dt * p11 + rVar
-            val roughZ = absInnov / sqrt(roughS.coerceAtLeast(1e-10f))
 
             val activity: Float
             if (absInnov < microDeadband) {
@@ -241,7 +244,7 @@ class HeadPoseFusion(
         qAccelStill = 0.006f,
         qAccelMoving = 2.6f,
         velDecayTauSec = 0.35f,
-        huberThreshold = 0.14f,
+        huberThreshold = 0.24f,
         maxAbsVel = 3.5f,
         microDeadband = 0.0022f
     )
@@ -250,7 +253,7 @@ class HeadPoseFusion(
         qAccelStill = 0.006f,
         qAccelMoving = 2.6f,
         velDecayTauSec = 0.35f,
-        huberThreshold = 0.14f,
+        huberThreshold = 0.24f,
         maxAbsVel = 3.5f,
         microDeadband = 0.0022f
     )
@@ -277,6 +280,7 @@ class HeadPoseFusion(
     private var pendingOutlierCount = 0
     private var pendingOutlierRx = 0f
     private var pendingOutlierRy = 0f
+    private var pendingOutlierTimestampNanos = 0L
     private var consecutiveCorruptRejects = 0
     private var totalRejectedOutliers = 0
 
@@ -294,6 +298,7 @@ class HeadPoseFusion(
     private var avgCameraIntervalSec = 0.033f
     private var avgPipelineLatencySec = 0.045f
     private var recoveryDampRemainingSec = 0f
+    private var recentDeviceGyroRadPerSec = 0f
 
     // Angular limits: tiny tremor deadband (~0.07 deg) for raw gyro, wide-angle gyro clamps
     // supporting ±56° peeking during active tracking & 2.0s Edge-Hold.
@@ -305,10 +310,14 @@ class HeadPoseFusion(
     // Pipeline-stall threshold after last camera result arrival before entering EDGE_HOLD.
     private val cameraStallEdgeHoldSeconds = 0.35f
     // Depth-scaled angular visual correction limits (gyro forwarding stays 100% uncapped).
-    private val maxHealthyVisualRaySpeedRadPerSec = 1.05f
-    private val maxDegradedVisualRaySpeedRadPerSec = 0.38f
-    private val degradedVisualTauFloorSec = 0.065f
-    private val recoveryDampDurationSec = 0.25f
+    private val maxHealthyVisualRaySpeedRadPerSec = 2.8f
+    private val maxStationaryDegradedVisualRaySpeedRadPerSec = 2.20f
+    private val maxHandheldDegradedVisualRaySpeedRadPerSec = 0.38f
+    private val stationaryDegradedVisualTauFloorSec = 0.032f
+    private val handheldDegradedVisualTauFloorSec = 0.065f
+    private val recoveryDampDurationSec = 0.85f
+    private val recoveryDampMinSec = 0.12f
+    private val recoveryConvergedErrRad = 0.035f
     // Floor stays above KooimaProjection.PHYSICAL_MIN_EYE_Z_M (0.10m) so wide-angle
     // EDGE_HOLD gyro rotations up to 56 deg (Z = R * cos(56 deg)) preserve pure rigid rotation,
     // while camera filter Z keeps 0.22m floor and clampSafeEye preserves 3D radius >= 0.22m.
@@ -446,10 +455,12 @@ class HeadPoseFusion(
             lastYawDeg = yawDeg
             lastValidPitchDeg = pitchDeg
             pendingOutlierCount = 0
+            pendingOutlierTimestampNanos = 0L
             consecutiveCorruptRejects = 0
             avgCameraIntervalSec = 0.033f
             avgPipelineLatencySec = if (pipelineLatSec > 0f) pipelineLatSec else 0.045f
             recoveryDampRemainingSec = 0f
+            recentDeviceGyroRadPerSec = 0f
             return
         }
 
@@ -476,7 +487,7 @@ class HeadPoseFusion(
         val baseRy = rotatedPrev.y / rz
         val baseInvZ = 1f / rz
 
-        // 2. Atomic VIO consistency & outlier gating.
+        // 2. Atomic VIO consistency & velocity-scaled outlier gating.
         val predRx = baseRx + kfRx.v * dtSec.coerceAtMost(0.10f)
         val predRy = baseRy + kfRy.v * dtSec.coerceAtMost(0.10f)
         val rayJump = hypot((obsRx - predRx).toDouble(), (obsRy - predRy).toDouble()).toFloat()
@@ -492,28 +503,40 @@ class HeadPoseFusion(
         val corruptedRoi = dtSec < 0.45f &&
             consecutiveCorruptRejects < 8 &&
             rayJump > 0.075f &&
-            (pitchJumpDeg > 11f || relDepthJump > 0.28f)
+            (pitchJumpDeg > 16f || relDepthJump > 0.30f)
         if (corruptedRoi) {
             consecutiveCorruptRejects++
             totalRejectedOutliers++
             return
         }
 
-        // Extreme ray teleport (> 0.22 rad): require 2 mutually-consistent frames to recover.
+        // Physical velocity-scaled teleport gate: brisk head motion at ~10 fps legitimately moves
+        // up to ~0.35 rad/frame, while stationary/short-dt single-frame spikes still trip cleanly.
+        val maxAllowedRayStep = (0.16f + 2.0f * dtSec).coerceAtMost(0.60f)
         var corroboratedRecovery = false
-        if (rayJump > 0.22f) {
+        if (rayJump > maxAllowedRayStep) {
+            val pendingDtSec = if (pendingOutlierTimestampNanos > 0L) {
+                ((frameTimestampNanos - pendingOutlierTimestampNanos) * 1e-9).toFloat().coerceIn(0.01f, 0.35f)
+            } else {
+                0.10f
+            }
+            val recoverWindow = (0.16f + 2.0f * pendingDtSec).coerceAtMost(0.60f)
             val consistentWithPending = pendingOutlierCount > 0 &&
-                hypot((obsRx - pendingOutlierRx).toDouble(), (obsRy - pendingOutlierRy).toDouble()).toFloat() < 0.14f
+                hypot((obsRx - pendingOutlierRx).toDouble(), (obsRy - pendingOutlierRy).toDouble()).toFloat() < recoverWindow
             if (!consistentWithPending) {
                 pendingOutlierRx = obsRx
                 pendingOutlierRy = obsRy
+                pendingOutlierTimestampNanos = frameTimestampNanos
                 pendingOutlierCount = 1
                 totalRejectedOutliers++
                 return
             }
             corroboratedRecovery = true
         }
+        val recoveringFromHold = state == TrackingState.EDGE_HOLD || state == TrackingState.OCCLUSION_HOLD
+        val hadCorruptRejects = consecutiveCorruptRejects > 0
         pendingOutlierCount = 0
+        pendingOutlierTimestampNanos = 0L
         consecutiveCorruptRejects = 0
 
         // Only now apply the gyro-rotated base to the Kalman state.
@@ -523,20 +546,15 @@ class HeadPoseFusion(
             kfInvZ.setPositionFromGyro(baseInvZ)
         }
 
-        // 3. Anisotropic decoupled Kalman updates with smooth innovation noise scaling.
+        // 3. Anisotropic decoupled Kalman updates (single-layer Huber gating lives inside ScalarCvKalman).
         val confScale = (1f / confidence.coerceIn(0.35f, 1.0f))
-        val innovationScale = if (rayJump > 0.08f) {
-            1f + ((rayJump - 0.08f) / 0.06f).coerceAtMost(4f)
-        } else {
-            1f
-        }
-        val effRayNoise = rayNoiseScale * confScale * innovationScale
+        val effRayNoise = rayNoiseScale * confScale
         val effDepthNoise = depthNoiseScale * confScale
 
         val zRx = kfRx.predictAndUpdate(dtSec, obsRx, effRayNoise, recentMotionActivity)
         val zRy = kfRy.predictAndUpdate(dtSec, obsRy, effRayNoise, recentMotionActivity)
-        if (corroboratedRecovery) {
-            // Recovery teleports must not inject a phantom velocity spike into lookahead.
+        if (corroboratedRecovery || recoveringFromHold || hadCorruptRejects) {
+            // Recovery teleports and hold exits must not inject a velocity or visual step spike.
             kfRx.clearVelocity()
             kfRy.clearVelocity()
             recoveryDampRemainingSec = recoveryDampDurationSec
@@ -769,8 +787,10 @@ class HeadPoseFusion(
         var gyroForwardedVel = renderVel
 
         var holdLastRenderQuat = false
+        var stepGyroAngleRad = 0f
         if (oosmGyroActive && prevRenderNanos > 0L && renderTimestampNanos > prevRenderNanos) {
             val stepRes = rawGyroBuffer!!.integrateDeltaQuat(prevRenderNanos, renderTimestampNanos)
+            stepGyroAngleRad = stepRes.angleRad
             if (stepRes.intervalsIntegrated > 0 && stepRes.angleRad > tremorDeadbandRad * 0.5f) {
                 val qStepInv = stepRes.deltaQuat.conjugate()
                 gyroForwardedCurrent = clampSafeEye(qStepInv.rotate(currentRenderedEyeScreen))
@@ -781,6 +801,7 @@ class HeadPoseFusion(
             val qPrevRender = lastRenderDeviceQuat ?: lastValidCamQuat
             val stepDq = (qPrevRender.conjugate() * qNow).normalized()
             val stepAngle = stepDq.angularDistanceRad(Quat.IDENTITY)
+            stepGyroAngleRad = stepAngle
             if (stepAngle > tremorDeadbandRad * 0.5f) {
                 val qStepInv = stepDq.conjugate()
                 gyroForwardedCurrent = clampSafeEye(qStepInv.rotate(currentRenderedEyeScreen))
@@ -795,16 +816,46 @@ class HeadPoseFusion(
             lastRenderDeviceQuat = latestDeviceQuat.normalized()
         }
 
+        val instDeviceOmegaRadPerSec = if (dtRender > 1e-4f) stepGyroAngleRad / dtRender else 0f
+        val gyroEnvTau = if (instDeviceOmegaRadPerSec > recentDeviceGyroRadPerSec) 0.03f else 1.20f
+        val gyroEnvAlpha = 1f - exp((-dtRender / gyroEnvTau).toDouble()).toFloat()
+        recentDeviceGyroRadPerSec += (instDeviceOmegaRadPerSec - recentDeviceGyroRadPerSec) * gyroEnvAlpha
+        val handheldGyroFactor = smoothRamp01(recentDeviceGyroRadPerSec, 0.18f, 0.36f)
+
+        val depthRef = gyroForwardedCurrent.z.coerceIn(minSafeEyeZMeters, maxSafeEyeZMeters)
+        if (recoveryDampRemainingSec > 0f &&
+            recoveryDampRemainingSec <= (recoveryDampDurationSec - recoveryDampMinSec)
+        ) {
+            val ex = predictedScreenEye.x - gyroForwardedCurrent.x
+            val ey = predictedScreenEye.y - gyroForwardedCurrent.y
+            val ez = predictedScreenEye.z - gyroForwardedCurrent.z
+            val errRad = sqrt(ex * ex + ey * ey + ez * ez) / depthRef
+            if (errRad < recoveryConvergedErrRad) {
+                recoveryDampRemainingSec = 0f
+            }
+        }
+
         val headSpeed = hypot(kfRx.v.toDouble(), kfRy.v.toDouble()).toFloat()
         val moveFactor = maxOf(
             (headSpeed / 0.25f).coerceIn(0f, 1f),
             recentMotionActivity
         )
         val healthyTau = smoothTimeStillSec - (smoothTimeStillSec - smoothTimeMovingSec) * moveFactor
-        val smoothTimeSec = healthyTau + (maxOf(healthyTau, degradedVisualTauFloorSec) - healthyTau) * (1f - predictionTrust)
-        val maxRaySpeed = maxDegradedVisualRaySpeedRadPerSec +
-            (maxHealthyVisualRaySpeedRadPerSec - maxDegradedVisualRaySpeedRadPerSec) * predictionTrust
-        val depthRef = gyroForwardedCurrent.z.coerceIn(minSafeEyeZMeters, maxSafeEyeZMeters)
+        val effDegradedTauFloor = stationaryDegradedVisualTauFloorSec +
+            (handheldDegradedVisualTauFloorSec - stationaryDegradedVisualTauFloorSec) * handheldGyroFactor
+        val effDegradedMaxRaySpeed = maxStationaryDegradedVisualRaySpeedRadPerSec +
+            (maxHandheldDegradedVisualRaySpeedRadPerSec - maxStationaryDegradedVisualRaySpeedRadPerSec) * handheldGyroFactor
+        val smoothTimeSec = if (recoveryDampRemainingSec > 0f) {
+            maxOf(healthyTau, handheldDegradedVisualTauFloorSec)
+        } else {
+            healthyTau + (maxOf(healthyTau, effDegradedTauFloor) - healthyTau) * (1f - predictionTrust)
+        }
+        val maxRaySpeed = if (recoveryDampRemainingSec > 0f) {
+            maxHandheldDegradedVisualRaySpeedRadPerSec
+        } else {
+            effDegradedMaxRaySpeed +
+                (maxHealthyVisualRaySpeedRadPerSec - effDegradedMaxRaySpeed) * predictionTrust
+        }
         val maxVisualSpeedMps = maxRaySpeed * depthRef
 
         val targetEye: Vec3 = when (state) {
@@ -888,11 +939,13 @@ class HeadPoseFusion(
         pendingOutlierCount = 0
         pendingOutlierRx = 0f
         pendingOutlierRy = 0f
+        pendingOutlierTimestampNanos = 0L
         consecutiveCorruptRejects = 0
         totalRejectedOutliers = 0
         avgCameraIntervalSec = 0.033f
         avgPipelineLatencySec = 0.045f
         recoveryDampRemainingSec = 0f
+        recentDeviceGyroRadPerSec = 0f
         state = TrackingState.DEGRADING_TO_DEFAULT
         manualOverrideEye = null
     }
