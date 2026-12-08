@@ -549,7 +549,8 @@ object TrackingTraceReplayer {
     data class ReplayOutput(
         val frames: List<ReplayedFrame>,
         val solverModes: List<EyeTrackingMode>,
-        val calibratorSampleCount: Int
+        val calibratorSampleCount: Int,
+        val rejectedOutlierCount: Int = 0
     )
 
     /**
@@ -631,7 +632,9 @@ object TrackingTraceReplayer {
                                 trackingMode = solved.trackingMode,
                                 yawDeg = solved.yawDeg,
                                 rayNoiseScale = solved.rayNoiseScale,
-                                depthNoiseScale = solved.depthNoiseScale
+                                depthNoiseScale = solved.depthNoiseScale,
+                                arrivalTimestampNanos = maxOf(item.arrivalBootNanos, item.timestampBootNanos),
+                                pitchDeg = solved.pitchDeg
                             )
                         } else {
                             fusion.onFaceLost(item.timestampBootNanos)
@@ -660,7 +663,8 @@ object TrackingTraceReplayer {
         return ReplayOutput(
             frames = outFrames,
             solverModes = modes,
-            calibratorSampleCount = calibrator.frontalSampleCount
+            calibratorSampleCount = calibrator.frontalSampleCount,
+            rejectedOutlierCount = fusion.rejectedOutlierCount()
         )
     }
 

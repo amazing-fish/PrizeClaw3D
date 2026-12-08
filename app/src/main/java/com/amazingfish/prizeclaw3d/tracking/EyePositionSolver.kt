@@ -52,7 +52,9 @@ object EyePositionSolver {
         /** Relative depth measurement noise multiplier (>= 1.0) for the anisotropic EKF. */
         val depthNoiseScale: Float = 1f,
         /** Relative ray measurement noise multiplier (>= 1.0) for the anisotropic EKF. */
-        val rayNoiseScale: Float = 1f
+        val rayNoiseScale: Float = 1f,
+        /** Estimated head pitch angle in degrees from smoothed cranial basis. */
+        val pitchDeg: Float = 0f
     )
 
     /**
@@ -490,7 +492,8 @@ object EyePositionSolver {
             leftEyeWeight = wL,
             rightEyeWeight = wR,
             depthNoiseScale = depthNoiseScale,
-            rayNoiseScale = rayNoiseScale
+            rayNoiseScale = rayNoiseScale,
+            pitchDeg = basis.pitchDeg
         )
     }
 
