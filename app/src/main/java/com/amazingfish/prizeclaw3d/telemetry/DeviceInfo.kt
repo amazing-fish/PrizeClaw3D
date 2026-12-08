@@ -35,13 +35,24 @@ data class DeviceInfo(
     val mediaPipeDelegate: String,
     val thermal: String,
     /** AE target fps range actually requested (Issue #7), "default" if left to the HAL. */
-    val aeSelectedRange: String = "default"
+    val aeSelectedRange: String = "default",
+    /** HAL & VIO calibration diagnostics (Issue #16). */
+    val activeArraySize: String = "n/a",
+    val physicalSizeMm: String = "n/a",
+    val focalLengthMm: Float = Float.NaN,
+    val zoomRatioRange: String = "n/a",
+    val timestampSource: String = "n/a",
+    val cropRegion: String = "n/a",
+    val zoomRatio: Float = 1.0f,
+    val vioKfx: Float = 1.0f,
+    val vioKfy: Float = 1.0f,
+    val vioLagMs: Float = 0.0f
 ) {
     fun toHeaderJson(schema: String = "prizeclaw-trace/2"): String {
         fun f(v: Float, d: Int = 2) = if (v.isFinite()) String.format(Locale.US, "%.${d}f", v) else "null"
         fun d(v: Double, dd: Int = 2) = if (v.isFinite()) String.format(Locale.US, "%.${dd}f", v) else "null"
         val q = JsonText::quote
-        val sb = StringBuilder(768)
+        val sb = StringBuilder(1024)
         sb.append("{\"type\":\"header\",\"schema\":").append(q(schema))
         sb.append(",\"app\":").append(q(appVersionName))
         sb.append(",\"mfr\":").append(q(manufacturer))
@@ -66,6 +77,16 @@ data class DeviceInfo(
         sb.append(",\"ana_req\":").append(q(requestedAnalysisSize))
         sb.append(",\"ana_act\":").append(q(actualAnalysisSize))
         sb.append(",\"mp\":").append(q(mediaPipeDelegate))
+        sb.append(",\"active_arr\":").append(q(activeArraySize))
+        sb.append(",\"phys_mm\":").append(q(physicalSizeMm))
+        sb.append(",\"fl_mm\":").append(f(focalLengthMm, 3))
+        sb.append(",\"zoom_rng\":").append(q(zoomRatioRange))
+        sb.append(",\"ts_src\":").append(q(timestampSource))
+        sb.append(",\"crop_rect\":").append(q(cropRegion))
+        sb.append(",\"zoom_r\":").append(f(zoomRatio, 3))
+        sb.append(",\"vio_kfx\":").append(f(vioKfx, 3))
+        sb.append(",\"vio_kfy\":").append(f(vioKfy, 3))
+        sb.append(",\"vio_lag_ms\":").append(f(vioLagMs, 1))
         sb.append(",\"thermal\":").append(q(thermal))
         sb.append('}')
         return sb.toString()

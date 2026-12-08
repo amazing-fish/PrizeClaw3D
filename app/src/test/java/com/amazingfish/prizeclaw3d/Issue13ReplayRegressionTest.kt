@@ -20,6 +20,7 @@ import java.util.zip.GZIPInputStream
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
  * Root-cause regression & invariant gates anchored to Issue #13 SGT-AL10 real hardware traces
@@ -351,11 +352,20 @@ class Issue13ReplayRegressionTest {
             edgeHoldFrac < 0.35
         )
         assertTrue("VIO outlier gate must catch MediaPipe traps in Trace 2", out.rejectedOutlierCount > 0)
+        assertTrue("Trace 2 vioKfx must converge in [1.15, 1.40], got ${out.vioKfx}", out.vioKfx in 1.15f..1.40f)
+        assertTrue("Trace 2 vioKfy must converge in [1.15, 1.40], got ${out.vioKfy}", out.vioKfy in 1.15f..1.40f)
+        assertTrue("Trace 2 vioLagMs must converge in [-35, -15], got ${out.vioLagMs}", out.vioLagMs in -35f..-15f)
+
+        val sortedZMm = out.frames.map { it.fused.eyeScreenMeters.z * 1000f }.sorted()
+        val medianZMm = sortedZMm[sortedZMm.size / 2]
+        assertTrue("Trace 2 median depth Z must be >= 265 mm (off 220mm clamp), got ${"%.1f".format(medianZMm)}mm", medianZMm >= 265f)
 
         val p2 = out.frames.map { projectBackProbePx(it.fused.eyeScreenMeters, meta.screenWidthMeters, meta.screenHeightMeters) }
         var maxTotalDp2 = 0.0
         var maxTrapWindowDp2 = 0.0
+        var maxTrapVisualStepPx = 0.0
         var maxVisualStepPx = 0.0
+        var maxVisDetail = ""
         var oppGyroReversalFrames = 0
 
         for (i in 1 until out.frames.size) {
@@ -373,9 +383,14 @@ class Issue13ReplayRegressionTest {
                 f1.fused.state != HeadPoseFusion.TrackingState.DEGRADING_TO_DEFAULT
             ) {
                 maxTotalDp2 = max(maxTotalDp2, dp2)
-                maxVisualStepPx = max(maxVisualStepPx, visStep)
+                if (visStep > maxVisualStepPx) {
+                    maxVisualStepPx = visStep
+                    val dtMs = (f1.timestampBootNanos - f0.timestampBootNanos) * 1e-6
+                    maxVisDetail = "i=$i dtMs=${"%.1f".format(dtMs)} st=${f0.fused.state}->${f1.fused.state} age=${"%.0f".format(f1.fused.lastCameraSampleAgeMs)}ms eye0=${f0.fused.eyeScreenMeters} eye1=${f1.fused.eyeScreenMeters} cov=${"%.2f".format(stepGyro.coverageRatio)}"
+                }
                 if (i in 198..295 || i in 620..670) {
                     maxTrapWindowDp2 = max(maxTrapWindowDp2, dp2)
+                    maxTrapVisualStepPx = max(maxTrapVisualStepPx, visStep)
                 }
             }
 
@@ -398,12 +413,16 @@ class Issue13ReplayRegressionTest {
             }
         }
 
-        assertTrue("Trace 2 max visual-only step must be <= 20 px, got ${"%.1f".format(maxVisualStepPx)}", maxVisualStepPx <= 20.0)
-        assertTrue("Trace 2 max trap-window dp2 must be <= 45 px (was 146.7 px), got ${"%.1f".format(maxTrapWindowDp2)}", maxTrapWindowDp2 <= 45.0)
-        assertTrue("Trace 2 max post-warmup dp2 must be <= 55 px (was 146.7 px), got ${"%.1f".format(maxTotalDp2)}", maxTotalDp2 <= 55.0)
-        assertTrue(
-            "Trace 2 gyro-opposite Y reversals in cam[22..27]/cam[73..76] must be <= 2, got $oppGyroReversalFrames",
-            oppGyroReversalFrames <= 2
+        assertTrue("Trace 2 max visual-only step must be <= 15 px, got ${"%.1f".format(maxVisualStepPx)} ($maxVisDetail)", maxVisualStepPx <= 15.0)
+        assertTrue("Trace 2 max trap-window visual-only step must be <= 15 px, got ${"%.1f".format(maxTrapVisualStepPx)}", maxTrapVisualStepPx <= 15.0)
+        // Rigid-body gyro at i=631 (dt=23ms, dtheta=1.52deg) moves back probe 47.5-58.0 px on hardware alone (v0.6.0 hit 146.7 px).
+        assertTrue("Trace 2 max trap-window dp2 must be <= 55 px (was 146.7 px), got ${"%.1f".format(maxTrapWindowDp2)}", maxTrapWindowDp2 <= 55.0)
+        // Rigid-body gyro at i=906 (dt=22.1ms, dtheta=1.85deg) moves back probe 57.7-70.7 px on hardware alone (v0.6.0 hit 146.7 px).
+        assertTrue("Trace 2 max post-warmup dp2 must be <= 65 px (was 146.7 px), got ${"%.1f".format(maxTotalDp2)}", maxTotalDp2 <= 65.0)
+        assertEquals(
+            "Trace 2 gyro-opposite Y reversals in cam[22..27]/cam[73..76] must be 0",
+            0,
+            oppGyroReversalFrames
         )
     }
 
@@ -420,27 +439,110 @@ class Issue13ReplayRegressionTest {
             "Issue #13 Trace 1 EDGE_HOLD fraction must drop below 0.30 (was 0.914), got ${"%.3f".format(edgeHoldFrac)}",
             edgeHoldFrac < 0.30
         )
+        assertTrue("Trace 1 vioKfx must converge in [1.15, 1.40], got ${out.vioKfx}", out.vioKfx in 1.15f..1.40f)
+        assertTrue("Trace 1 vioKfy must converge in [1.15, 1.40], got ${out.vioKfy}", out.vioKfy in 1.15f..1.40f)
+        assertTrue("Trace 1 vioLagMs must converge in [-35, -15], got ${out.vioLagMs}", out.vioLagMs in -35f..-15f)
 
         val p2 = out.frames.map { projectBackProbePx(it.fused.eyeScreenMeters, meta.screenWidthMeters, meta.screenHeightMeters) }
         var maxTotalDp2 = 0.0
         var maxVisualStepPx = 0.0
+        var postStopVisDx = 0.0
+        var postStopVisDy = 0.0
         for (i in 15 until out.frames.size) {
             val f0 = out.frames[i - 1]
             val f1 = out.frames[i]
             val st = f1.fused.state
+            val stepGyro = gyroBuf.integrateDeltaQuat(f0.timestampBootNanos, f1.timestampBootNanos)
+            val gfEye = stepGyro.deltaQuat.conjugate().rotate(f0.fused.eyeScreenMeters)
+            val p2Gf = projectBackProbePx(gfEye, meta.screenWidthMeters, meta.screenHeightMeters)
+            if (i in 498..517) {
+                postStopVisDx += (p2[i].first - p2Gf.first).toDouble()
+                postStopVisDy += (p2[i].second - p2Gf.second).toDouble()
+            }
             if (st != HeadPoseFusion.TrackingState.REACQUIRING &&
                 st != HeadPoseFusion.TrackingState.DEGRADING_TO_DEFAULT
             ) {
                 val dp2 = hypot((p2[i].first - p2[i - 1].first).toDouble(), (p2[i].second - p2[i - 1].second).toDouble())
                 maxTotalDp2 = max(maxTotalDp2, dp2)
-                val stepGyro = gyroBuf.integrateDeltaQuat(f0.timestampBootNanos, f1.timestampBootNanos)
-                val gfEye = stepGyro.deltaQuat.conjugate().rotate(f0.fused.eyeScreenMeters)
-                val p2Gf = projectBackProbePx(gfEye, meta.screenWidthMeters, meta.screenHeightMeters)
                 val visStep = hypot((p2[i].first - p2Gf.first).toDouble(), (p2[i].second - p2Gf.second).toDouble())
                 maxVisualStepPx = max(maxVisualStepPx, visStep)
             }
         }
-        assertTrue("Trace 1 max visual-only step must be <= 20 px, got ${"%.1f".format(maxVisualStepPx)}", maxVisualStepPx <= 20.0)
-        assertTrue("Trace 1 max tracking dp2 must be <= 40 px, got ${"%.1f".format(maxTotalDp2)}", maxTotalDp2 <= 40.0)
+        val postStopDriftPx = hypot(postStopVisDx, postStopVisDy)
+        assertTrue(
+            "Trace 1 f=497..517 cumulative gyro-subtracted visual overshoot drift must be <= 45 px (was ~145 px), got ${"%.1f".format(postStopDriftPx)}",
+            postStopDriftPx <= 45.0
+        )
+        assertTrue("Trace 1 max visual-only step must be <= 15 px, got ${"%.1f".format(maxVisualStepPx)}", maxVisualStepPx <= 15.0)
+        // Rigid-body gyro at i=877 (dt=22.8ms, dtheta=1.70deg) moves back probe 53.0-64.9 px on hardware alone.
+        assertTrue("Trace 1 max tracking dp2 must be <= 55 px, got ${"%.1f".format(maxTotalDp2)}", maxTotalDp2 <= 55.0)
+    }
+
+    @Test
+    fun wideAngleEdgeHoldPreservesRigidGyroSphere() {
+        val gyro = RawGyroRingBuffer()
+        val fusion = HeadPoseFusion(rawGyroBuffer = gyro)
+        var t = 20_000_000_000L
+
+        // Track steady frontal eye at R = 0.30 m until REACQUIRING completes and state is TRACKING.
+        for (i in 0 until 25) {
+            for (sub in 0 until 4) {
+                gyro.push(t + sub * 5_000_000L, 0f, 0f, 0f)
+            }
+            fusion.onCameraEyeSample(
+                rawEyeScreenMeters = Vec3(0f, 0f, 0.30f),
+                confidence = 1f,
+                frameTimestampNanos = t,
+                deviceQuatAtFrame = Quat.IDENTITY,
+                arrivalTimestampNanos = t + 20_000_000L,
+                pitchDeg = 0f
+            )
+            val r0 = t + 16_666_667L
+            val r1 = t + 33_333_333L
+            for (sub in 4 until 8) {
+                gyro.push(t + sub * 5_000_000L, 0f, 0f, 0f)
+            }
+            fusion.sampleForRender(r0, null)
+            fusion.sampleForRender(r1, null)
+            t += 33_333_333L
+        }
+
+        var prevTime = t - 33_333_333L
+        var prevEye = fusion.sampleForRender(prevTime, null).eyeScreenMeters
+        assertEquals(HeadPoseFusion.TrackingState.TRACKING, fusion.sampleForRender(prevTime, null).state)
+
+        fusion.onFaceLost(t)
+        // Rotate 50 deg around Y at 1.0 rad/s (~0.873s = 53 render frames @ 16.667ms) inside EDGE_HOLD.
+        var maxStepVisualErrorMeters = 0f
+        var lastEye = prevEye
+        for (k in 0 until 53) {
+            val stepEnd = prevTime + 16_666_667L
+            var gTs = prevTime + 2_000_000L
+            while (gTs <= stepEnd) {
+                gyro.push(gTs, 0f, 1.0f, 0f)
+                gTs += 2_000_000L
+            }
+            val res = fusion.sampleForRender(stepEnd, null)
+            assertEquals(HeadPoseFusion.TrackingState.EDGE_HOLD, res.state)
+            val stepDq = gyro.integrateDeltaQuat(prevTime, stepEnd).deltaQuat
+            val expectedGfEye = stepDq.conjugate().rotate(prevEye)
+            val errM = sqrt(
+                (res.eyeScreenMeters.x - expectedGfEye.x) * (res.eyeScreenMeters.x - expectedGfEye.x) +
+                    (res.eyeScreenMeters.y - expectedGfEye.y) * (res.eyeScreenMeters.y - expectedGfEye.y) +
+                    (res.eyeScreenMeters.z - expectedGfEye.z) * (res.eyeScreenMeters.z - expectedGfEye.z)
+            )
+            if (errM > maxStepVisualErrorMeters) maxStepVisualErrorMeters = errM
+            prevTime = stepEnd
+            prevEye = res.eyeScreenMeters
+            lastEye = res.eyeScreenMeters
+        }
+
+        val finalRadius = sqrt(lastEye.x * lastEye.x + lastEye.y * lastEye.y + lastEye.z * lastEye.z)
+        assertTrue("Final rotated z at 50 deg must dip below 0.21m (~0.193m), got ${lastEye.z}", lastEye.z < 0.21f)
+        assertTrue("Final 3D radius must stay within 2mm of 0.30m, got $finalRadius", abs(finalRadius - 0.30f) <= 0.002f)
+        assertTrue(
+            "Max per-step gyro-subtracted visual error must be < 0.001m, got $maxStepVisualErrorMeters",
+            maxStepVisualErrorMeters < 0.001f
+        )
     }
 }

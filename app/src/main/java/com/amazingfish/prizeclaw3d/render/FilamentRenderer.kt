@@ -196,15 +196,20 @@ class FilamentRenderer(
         onScreenSpecUpdated(spec)
     }
 
+    private var lastProcessedChoreographerNanos = Long.MIN_VALUE
+
     fun resume() {
         if (isRunning) return
         isRunning = true
         lastFrameNanos = SystemClock.elapsedRealtimeNanos()
+        lastProcessedChoreographerNanos = Long.MIN_VALUE
+        choreographer.removeFrameCallback(this)
         choreographer.postFrameCallback(this)
     }
 
     fun pause() {
         isRunning = false
+        lastProcessedChoreographerNanos = Long.MIN_VALUE
         choreographer.removeFrameCallback(this)
     }
 
@@ -224,6 +229,8 @@ class FilamentRenderer(
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!isRunning) return
+        if (frameTimeNanos <= lastProcessedChoreographerNanos) return
+        lastProcessedChoreographerNanos = frameTimeNanos
         choreographer.postFrameCallback(this)
 
         val sc = swapChain ?: return

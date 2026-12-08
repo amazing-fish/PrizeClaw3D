@@ -7,6 +7,7 @@ import android.os.Build
 import android.util.DisplayMetrics
 import com.amazingfish.prizeclaw3d.math.Vec3
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Physical display dimensions in SI meters for zero-parallax window calibration.
@@ -33,6 +34,20 @@ data class CameraIntrinsics(
     val imageHeightPx: Int,
     val calibratedFromLensIntrinsic: Boolean
 )
+
+/**
+ * Active sensor crop rectangle in active-array coordinates (`CaptureResult.SCALER_CROP_REGION`).
+ */
+data class SensorCropRect(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int
+) {
+    fun width(): Int = right - left
+    fun height(): Int = bottom - top
+    fun toCompactString(): String = "[$left,$top,$right,$bottom]"
+}
 
 /**
  * Pure calibration math helpers (Android-framework free for deterministic JVM unit testing).
@@ -90,9 +105,10 @@ object DeviceCalibrationMath {
     }
 
     /**
-     * Maps sensor active-array intrinsics through Camera2 center-crop, downscale to the
-     * sensor-native buffer size (bufferWidthPx x bufferHeightPx), and clockwise rotation
-     * (rotationDegrees: 0, 90, 180, 270) into the upright portrait analysis image frame.
+     * Maps sensor active-array intrinsics through Camera2 `SCALER_CROP_REGION` / `CONTROL_ZOOM_RATIO`,
+     * stream aspect center-crop, downscale to the sensor-native buffer size
+     * (`bufferWidthPx x bufferHeightPx`), and clockwise rotation (`rotationDegrees`: 0, 90, 180, 270)
+     * into the upright portrait analysis image frame.
      */
     fun mapSensorIntrinsicsToAnalysisImage(
         activeArrayWidth: Int,
@@ -103,7 +119,9 @@ object DeviceCalibrationMath {
         sensorHeightMm: Float,
         bufferWidthPx: Int,
         bufferHeightPx: Int,
-        rotationDegrees: Int
+        rotationDegrees: Int,
+        cropRegion: SensorCropRect? = null,
+        zoomRatio: Float = 1.0f
     ): CameraIntrinsics {
         require(activeArrayWidth > 0 && activeArrayHeight > 0)
         require(bufferWidthPx > 0 && bufferHeightPx > 0)
@@ -128,30 +146,65 @@ object DeviceCalibrationMath {
             val safeSw = sensorWidthMm.coerceAtLeast(0.5f)
             val safeSh = sensorHeightMm.coerceAtLeast(0.5f)
             val safeFocal = focalLengthMm.coerceAtLeast(0.5f)
-            fxSensor = safeFocal * (activeArrayWidth.toFloat() / safeSw)
-            fySensor = safeFocal * (activeArrayHeight.toFloat() / safeSh)
+            val pitchX = safeSw / activeArrayWidth.toFloat()
+            val pitchY = safeSh / activeArrayHeight.toFloat()
+            // Guard broken OEM physical-size aspect metadata (Issue #16): CMOS pixels are square,
+            // so when nominal fx/fy diverge > 3%, use geometric mean pixel pitch.
+            if (abs(pitchX / pitchY - 1f) > 0.03f) {
+                val isoPitchMm = sqrt(pitchX * pitchY)
+                fxSensor = safeFocal / isoPitchMm
+                fySensor = safeFocal / isoPitchMm
+            } else {
+                fxSensor = safeFocal / pitchX
+                fySensor = safeFocal / pitchY
+            }
             cxSensor = activeArrayWidth * 0.5f
             cySensor = activeArrayHeight * 0.5f
         }
 
-        // Camera2 center-crops the active array to match the stream aspect ratio before scaling.
-        val activeAspect = activeArrayWidth.toFloat() / activeArrayHeight.toFloat()
+        // Apply SCALER_CROP_REGION (if valid sub-rect inside active array) or centered CONTROL_ZOOM_RATIO.
+        var winLeft = 0f
+        var winTop = 0f
+        var winW = activeArrayWidth.toFloat()
+        var winH = activeArrayHeight.toFloat()
+        if (cropRegion != null &&
+            cropRegion.left >= 0 &&
+            cropRegion.top >= 0 &&
+            cropRegion.right <= activeArrayWidth &&
+            cropRegion.bottom <= activeArrayHeight &&
+            cropRegion.width() >= 16 &&
+            cropRegion.height() >= 16
+        ) {
+            winLeft = cropRegion.left.toFloat()
+            winTop = cropRegion.top.toFloat()
+            winW = cropRegion.width().toFloat()
+            winH = cropRegion.height().toFloat()
+        } else if (zoomRatio.isFinite() && zoomRatio > 1.01f) {
+            val safeZoom = zoomRatio.coerceAtMost(10f)
+            winW = activeArrayWidth.toFloat() / safeZoom
+            winH = activeArrayHeight.toFloat() / safeZoom
+            winLeft = (activeArrayWidth - winW) * 0.5f
+            winTop = (activeArrayHeight - winH) * 0.5f
+        }
+
+        // Camera2 center-crops the active/cropped window to match the stream aspect ratio before scaling.
+        val winAspect = winW / winH
         val bufAspect = bufferWidthPx.toFloat() / bufferHeightPx.toFloat()
 
         val croppedW: Float
         val croppedH: Float
         val offsetX: Float
         val offsetY: Float
-        if (activeAspect > bufAspect) {
-            croppedH = activeArrayHeight.toFloat()
+        if (winAspect > bufAspect) {
+            croppedH = winH
             croppedW = croppedH * bufAspect
-            offsetX = (activeArrayWidth - croppedW) * 0.5f
-            offsetY = 0f
+            offsetX = winLeft + (winW - croppedW) * 0.5f
+            offsetY = winTop
         } else {
-            croppedW = activeArrayWidth.toFloat()
+            croppedW = winW
             croppedH = croppedW / bufAspect
-            offsetX = 0f
-            offsetY = (activeArrayHeight - croppedH) * 0.5f
+            offsetX = winLeft
+            offsetY = winTop + (winH - croppedH) * 0.5f
         }
 
         val scaleX = bufferWidthPx.toFloat() / croppedW
@@ -253,7 +306,9 @@ object AndroidDeviceCalibration {
         /** True if [cameraOffsetFromScreenCenterMeters] came from LENS_POSE_TRANSLATION (else bezel fallback). */
         val cameraOffsetFromLensPose: Boolean = false,
         /** CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES formatted as "[lo,hi]" strings. */
-        val aeTargetFpsRanges: List<String> = emptyList()
+        val aeTargetFpsRanges: List<String> = emptyList(),
+        val zoomRatioRange: String = "n/a",
+        val timestampSource: String = "n/a"
     )
 
     fun readScreenSpec(
@@ -315,6 +370,18 @@ object AndroidDeviceCalibration {
         val aeRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             ?.map { "[${it.lower},${it.upper}]" }
             ?: emptyList()
+        val zoomRangeStr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                ?.let { "[${it.lower},${it.upper}]" }
+                ?: "n/a"
+        } else {
+            "n/a"
+        }
+        val tsSourceStr = when (chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)) {
+            CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN -> "UNKNOWN"
+            CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME -> "REALTIME"
+            else -> "OTHER"
+        }
 
         return FrontCameraHardwareProfile(
             cameraId = frontId,
@@ -326,7 +393,9 @@ object AndroidDeviceCalibration {
             sensorHeightMm = sensorH,
             cameraOffsetFromScreenCenterMeters = camOffset,
             cameraOffsetFromLensPose = offsetFromLensPose,
-            aeTargetFpsRanges = aeRanges
+            aeTargetFpsRanges = aeRanges,
+            zoomRatioRange = zoomRangeStr,
+            timestampSource = tsSourceStr
         )
     }
 }

@@ -68,6 +68,9 @@ class MainActivity : AppCompatActivity() {
     private var lastTraceFile: File? = null
     private var hudTick = 0
     private var deviceSummary: String = ""
+    private var lastScoreText: String = ""
+    private var lastPhaseText: String = ""
+    private var lastHudText: String = ""
 
     private val plushDisplayNames = arrayOf("Mochi Cat", "Lop Bunny", "Chubby Bear", "Pancake Whale")
 
@@ -378,23 +381,36 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateHudAndGameUi() {
         val gs = filamentRenderer.gameStatus
-        scoreBadge.text = String.format(Locale.US, "WINS %d / %d", gs.totalWins, gs.totalAttempts)
+        val newScore = String.format(Locale.US, "WINS %d / %d", gs.totalWins, gs.totalAttempts)
+        if (newScore != lastScoreText) {
+            lastScoreText = newScore
+            scoreBadge.text = newScore
+        }
 
         val isReady = gs.phase == NativeClawPhysics.GamePhase.IDLE_OBSERVE ||
             gs.phase == NativeClawPhysics.GamePhase.MOVING_GANTRY
-        btnDropClaw.isEnabled = isReady
-        btnDropClaw.alpha = if (isReady) 1.0f else 0.55f
+        if (btnDropClaw.isEnabled != isReady) {
+            btnDropClaw.isEnabled = isReady
+            btnDropClaw.alpha = if (isReady) 1.0f else 0.55f
+        }
 
-        phaseLabel.text = if (gs.phase == NativeClawPhysics.GamePhase.RESULT_COOLDOWN && gs.lastWonPlushIndex in plushDisplayNames.indices) {
+        val newPhase = if (gs.phase == NativeClawPhysics.GamePhase.RESULT_COOLDOWN && gs.lastWonPlushIndex in plushDisplayNames.indices) {
             "GOT ${plushDisplayNames[gs.lastWonPlushIndex].uppercase(Locale.US)}!"
         } else {
             gs.phase.label
+        }
+        if (newPhase != lastPhaseText) {
+            lastPhaseText = newPhase
+            phaseLabel.text = newPhase
         }
 
         val nowNanos = SystemClock.elapsedRealtimeNanos()
         if (trackerController.traceRecorder.isRecording()) {
             val remSec = trackerController.traceRecorder.remainingSeconds(nowNanos)
-            btnRecordTrace.text = String.format(Locale.US, "Stop %.0fs", remSec)
+            val recLabel = String.format(Locale.US, "Stop %.0fs", remSec)
+            if (btnRecordTrace.text != recLabel) {
+                btnRecordTrace.text = recLabel
+            }
         } else if (btnRecordTrace.text != getString(R.string.btn_record_trace)) {
             btnRecordTrace.setText(R.string.btn_record_trace)
         }
@@ -414,6 +430,7 @@ class MainActivity : AppCompatActivity() {
         }
         val snap = trackerController.telemetry.snapshot(nowNanos)
         val q = trackerController.telemetry.quality.snapshot(nowNanos)
+        val vioCal = trackerController.vioSelfCalSnapshot()
         val spec = filamentRenderer.screenSpec
         val jitterOk = if (snap.jitter10sRmsMm < 1.2f) "PASS" else "HIGH"
         val p99Ok = if (snap.renderP99Ms <= q.p99PassThresholdMs || snap.renderP99Ms == 0f) "PASS" else "OVER"
@@ -439,6 +456,7 @@ class MainActivity : AppCompatActivity() {
                 "\nPred   : horizon %.0f ms | residual≈%.0f ms" +
                 "\nStages : exp→res %.0f | res→smp %.0f | smp→pres %.0f ms" +
                 "\nCam    : e2a %.0f | a2s %.0f | s2r %.0f ms" +
+                "\nVioCal : kfx %.2f kfy %.2f lag %+.0fms (n=%d)" +
                 "\nScrJit : mid %.2f / back %.2f px [%s]" +
                 "\nFrames : jank %d/%d @%.0fHz | FaceLoss %.0f%% | Therm %s" +
                 "\nDevice : %s",
@@ -446,12 +464,13 @@ class MainActivity : AppCompatActivity() {
             q.horizonP50Ms, q.m2pP50Ms - q.horizonP50Ms,
             q.e2rP50Ms, q.r2sP50Ms, q.s2pP50Ms,
             q.e2aP50Ms, q.a2sP50Ms, q.s2rP50Ms,
+            vioCal.kfx, vioCal.kfy, vioCal.lagOffsetMs, vioCal.sampleCount,
             q.probeMidJitterPx, q.probeBackJitterPx, scrJitOk,
             q.jankCount, q.frameCount, q.refreshHz, q.faceLossRatio * 100f, q.thermal,
             deviceSummary.ifEmpty { "..." }
         )
 
-        hudText.text = String.format(
+        val newHudText = String.format(
             Locale.US,
             "Track  : %s (%s) | Yaw:%+4.1f°\n" +
                 "Gyro   : %s | MP:%s | FCal:%s\n" +
@@ -482,6 +501,10 @@ class MainActivity : AppCompatActivity() {
             if (snap.calibratedFromLensIntrinsic) "LENS" else "PHYS",
             opticsSuffix + qualitySuffix + traceSuffix
         )
+        if (newHudText != lastHudText) {
+            lastHudText = newHudText
+            hudText.text = newHudText
+        }
     }
 
     private fun hideSystemBars() {
