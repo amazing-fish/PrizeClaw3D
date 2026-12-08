@@ -100,7 +100,8 @@ class HeadPoseFusion(
         private val velDecayTauSec: Float,
         private val huberThreshold: Float,
         private val maxAbsVel: Float,
-        private val microDeadband: Float = 0f
+        private val microDeadband: Float = 0f,
+        private val enableReversalShed: Boolean = false
     ) {
         var x: Float = 0f
         var v: Float = 0f
@@ -155,12 +156,37 @@ class HeadPoseFusion(
 
             val xPred = x + v * dt
             val vPred = (v * gamma).coerceIn(-maxAbsVel, maxAbsVel)
-
             val innov = meas - xPred
+
+            var xPredEff = xPred
+            var vPredEff = vPred
+            var innovEff = innov
+            var revBoost = 0f
+            if (enableReversalShed && abs(v) > 0.06f && innov * vPred < 0f && abs(innov) > microDeadband * 2f) {
+                val rawDelta = meas - x
+                if (rawDelta * vPred <= 0f && abs(rawDelta) > microDeadband) {
+                    // Full direction reversal: shed stale opposing velocity so the filter pivots
+                    // immediately onto the reversed measurement instead of dragging past the peak.
+                    vPredEff = 0f
+                    xPredEff = x
+                    innovEff = rawDelta
+                    p01 = 0f
+                    revBoost = 1.0f
+                } else if (abs(rawDelta) < 0.45f * abs(vPred * dt)) {
+                    // Sharp deceleration / sweep end: proportionally shed excess momentum.
+                    val shed = (abs(rawDelta) / (0.45f * abs(vPred * dt)).coerceAtLeast(1e-6f)).coerceIn(0f, 1f)
+                    vPredEff = vPred * shed
+                    xPredEff = x + vPredEff * dt
+                    innovEff = meas - xPredEff
+                    p01 *= shed
+                    revBoost = 1f - shed
+                }
+            }
+
             val sigmaR = baseMeasSigma * measNoiseScale.coerceAtLeast(0.5f)
             val baseRVar = sigmaR * sigmaR
 
-            val absInnov = abs(innov)
+            val absInnov = abs(innovEff)
             // Compute normalized innovation Z BEFORE Huber inflation so fast head sweeps immediately
             // unlock moving process noise Q instead of stalling kfRx/kfRy in stationary mode.
             val roughS = p00 + 2f * dt * p01 + dt * dt * p11 + baseRVar
@@ -177,17 +203,19 @@ class HeadPoseFusion(
                 // Within landmark noise deadband: decay EMA calmly so tiny jitter never pumps Q up.
                 innovEma *= 0.85f
                 activity = maxOf(
-                    smoothRamp(abs(vPred) / (maxAbsVel * 0.14f), 0.35f, 1.0f),
-                    motionActivityHint.coerceIn(0f, 1f) * 0.5f
+                    smoothRamp(abs(vPredEff) / (maxAbsVel * 0.14f), 0.35f, 1.0f),
+                    motionActivityHint.coerceIn(0f, 1f) * 0.5f,
+                    revBoost
                 )
             } else {
                 innovEma = innovEma * 0.65f + roughZ * 0.35f
-                val velHint = abs(vPred) / (maxAbsVel * 0.14f)
+                val velHint = abs(vPredEff) / (maxAbsVel * 0.14f)
                 activity = maxOf(
                     smoothRamp(roughZ, 2.6f, 5.2f),
                     smoothRamp(innovEma, 1.55f, 3.0f),
                     smoothRamp(velHint, 0.30f, 1.0f),
-                    motionActivityHint.coerceIn(0f, 1f)
+                    motionActivityHint.coerceIn(0f, 1f),
+                    revBoost
                 )
             }
             val qAccel = qAccelStill + (qAccelMoving - qAccelStill) * activity
@@ -207,8 +235,17 @@ class HeadPoseFusion(
             val k0 = pp00 / s
             val k1 = pp01 / s
 
-            x = xPred + k0 * innov
-            v = (vPred + k1 * innov).coerceIn(-maxAbsVel, maxAbsVel)
+            x = xPredEff + k0 * innovEff
+            var vNext = (vPredEff + k1 * innovEff).coerceIn(-maxAbsVel, maxAbsVel)
+            if (revBoost > 0f) {
+                val reversalHorizonGuardSec = 0.022f
+                val remToMeas = meas - x
+                // Never extrapolate past an instantaneous step-to-rest reversal measurement.
+                if (remToMeas * vNext > 0f && abs(vNext) * reversalHorizonGuardSec > abs(remToMeas)) {
+                    vNext = (remToMeas / reversalHorizonGuardSec).coerceIn(-maxAbsVel, maxAbsVel)
+                }
+            }
+            v = vNext
 
             p00 = ((1f - k0) * pp00).coerceAtLeast(1e-9f)
             p01 = (1f - k0) * pp01
@@ -246,7 +283,8 @@ class HeadPoseFusion(
         velDecayTauSec = 0.35f,
         huberThreshold = 0.24f,
         maxAbsVel = 3.5f,
-        microDeadband = 0.0022f
+        microDeadband = 0.0022f,
+        enableReversalShed = true
     )
     private val kfRy = ScalarCvKalman(
         baseMeasSigma = 0.0055f,
@@ -255,7 +293,8 @@ class HeadPoseFusion(
         velDecayTauSec = 0.35f,
         huberThreshold = 0.24f,
         maxAbsVel = 3.5f,
-        microDeadband = 0.0022f
+        microDeadband = 0.0022f,
+        enableReversalShed = true
     )
     private val kfInvZ = ScalarCvKalman(
         baseMeasSigma = 0.070f,
@@ -264,7 +303,8 @@ class HeadPoseFusion(
         velDecayTauSec = 0.16f,
         huberThreshold = 0.25f,
         maxAbsVel = 1.8f,
-        microDeadband = 0.015f
+        microDeadband = 0.015f,
+        enableReversalShed = false
     )
 
     private val maxTanAngle = tan(Math.toRadians(maxParallaxAngleDeg.toDouble())).toFloat()
@@ -298,7 +338,11 @@ class HeadPoseFusion(
     private var avgCameraIntervalSec = 0.033f
     private var avgPipelineLatencySec = 0.045f
     private var recoveryDampRemainingSec = 0f
+    private var recoveryDampActiveDurationSec = 0f
+    private var recoveryStrictOutlier = false
     private var recentDeviceGyroRadPerSec = 0f
+    private var recentDeviceAngleExcursionRad = 0f
+    private var deviceStillDurationSec = 0f
 
     // Angular limits: tiny tremor deadband (~0.07 deg) for raw gyro, wide-angle gyro clamps
     // supporting ±56° peeking during active tracking & 2.0s Edge-Hold.
@@ -313,10 +357,14 @@ class HeadPoseFusion(
     private val maxHealthyVisualRaySpeedRadPerSec = 2.8f
     private val maxStationaryDegradedVisualRaySpeedRadPerSec = 2.20f
     private val maxHandheldDegradedVisualRaySpeedRadPerSec = 0.32f
-    private val stationaryDegradedVisualTauFloorSec = 0.032f
+    private val maxStationaryRecoveryRaySpeedRadPerSec = 1.85f
+    private val stationaryDegradedVisualTauFloorSec = 0.020f
     private val handheldDegradedVisualTauFloorSec = 0.065f
+    private val stationaryRecoveryTauFloorSec = 0.028f
     private val recoveryDampDurationSec = 0.85f
+    private val stationaryRecoveryDurationSec = 0.25f
     private val recoveryDampMinSec = 0.12f
+    private val stationaryRecoveryMinSec = 0.06f
     private val recoveryConvergedErrRad = 0.035f
     // Floor stays above KooimaProjection.PHYSICAL_MIN_EYE_Z_M (0.10m) so wide-angle
     // EDGE_HOLD gyro rotations up to 56 deg (Z = R * cos(56 deg)) preserve pure rigid rotation,
@@ -460,7 +508,11 @@ class HeadPoseFusion(
             avgCameraIntervalSec = 0.033f
             avgPipelineLatencySec = if (pipelineLatSec > 0f) pipelineLatSec else 0.045f
             recoveryDampRemainingSec = 0f
+            recoveryDampActiveDurationSec = 0f
+            recoveryStrictOutlier = false
             recentDeviceGyroRadPerSec = 0f
+            recentDeviceAngleExcursionRad = 0f
+            deviceStillDurationSec = 0f
             return
         }
 
@@ -553,11 +605,26 @@ class HeadPoseFusion(
 
         val zRx = kfRx.predictAndUpdate(dtSec, obsRx, effRayNoise, recentMotionActivity)
         val zRy = kfRy.predictAndUpdate(dtSec, obsRy, effRayNoise, recentMotionActivity)
-        if (corroboratedRecovery || recoveringFromHold || hadCorruptRejects) {
-            // Recovery teleports and hold exits must not inject a velocity or visual step spike.
+        if (corroboratedRecovery || hadCorruptRejects) {
+            // Corrupted-ROI and outlier-teleport recoveries keep strict handheld-safe damping.
             kfRx.clearVelocity()
             kfRy.clearVelocity()
+            recoveryDampActiveDurationSec = recoveryDampDurationSec
             recoveryDampRemainingSec = recoveryDampDurationSec
+            recoveryStrictOutlier = true
+        } else if (recoveringFromHold) {
+            // Hold exits clear stale velocity; stationary head sweeps recover briskly while
+            // active handheld rotation keeps the strict 0.32 rad/s anti-jump ceiling.
+            kfRx.clearVelocity()
+            kfRy.clearVelocity()
+            recoveryStrictOutlier = false
+            val dur = if (recentDeviceGyroRadPerSec > 0.18f && recentDeviceAngleExcursionRad > 0.12f) {
+                recoveryDampDurationSec
+            } else {
+                stationaryRecoveryDurationSec
+            }
+            recoveryDampActiveDurationSec = dur
+            recoveryDampRemainingSec = dur
         }
         val rayActivity = ((maxOf(zRx, zRy) - 2.0f) / 2.5f).coerceIn(0f, 1f)
         kfInvZ.predictAndUpdate(dtSec, obsInvZ, effDepthNoise, 0f)
@@ -680,6 +747,10 @@ class HeadPoseFusion(
 
         if (recoveryDampRemainingSec > 0f) {
             recoveryDampRemainingSec = (recoveryDampRemainingSec - dtRender).coerceAtLeast(0f)
+            if (recoveryDampRemainingSec == 0f) {
+                recoveryDampActiveDurationSec = 0f
+                recoveryStrictOutlier = false
+            }
         }
 
         // Stream-freshness gain scheduling: healthy <=55ms interval / <=85ms e2r keeps full
@@ -817,14 +888,26 @@ class HeadPoseFusion(
         }
 
         val instDeviceOmegaRadPerSec = if (dtRender > 1e-4f) stepGyroAngleRad / dtRender else 0f
-        val gyroEnvTau = if (instDeviceOmegaRadPerSec > recentDeviceGyroRadPerSec) 0.03f else 1.20f
+        val excursionDecay = exp((-dtRender / 1.00f).toDouble()).toFloat()
+        recentDeviceAngleExcursionRad = recentDeviceAngleExcursionRad * excursionDecay + stepGyroAngleRad
+        if (instDeviceOmegaRadPerSec >= 0.15f) {
+            deviceStillDurationSec = 0f
+        } else {
+            deviceStillDurationSec = (deviceStillDurationSec + dtRender).coerceAtMost(2.0f)
+        }
+        val sustainedHandheldHold = smoothRamp01(recentDeviceAngleExcursionRad, 0.12f, 0.18f)
+        val stillRelease = smoothRamp01(deviceStillDurationSec, 0.08f, 0.16f)
+        val quickRelease = (1f - sustainedHandheldHold) * stillRelease
+        val gyroDecayTau = 1.20f - (1.20f - 0.15f) * quickRelease
+        val gyroEnvTau = if (instDeviceOmegaRadPerSec > recentDeviceGyroRadPerSec) 0.03f else gyroDecayTau
         val gyroEnvAlpha = 1f - exp((-dtRender / gyroEnvTau).toDouble()).toFloat()
         recentDeviceGyroRadPerSec += (instDeviceOmegaRadPerSec - recentDeviceGyroRadPerSec) * gyroEnvAlpha
         val handheldGyroFactor = smoothRamp01(recentDeviceGyroRadPerSec, 0.18f, 0.36f)
 
         val depthRef = gyroForwardedCurrent.z.coerceIn(minSafeEyeZMeters, maxSafeEyeZMeters)
+        val minHold = if (recoveryStrictOutlier) recoveryDampMinSec else stationaryRecoveryMinSec
         if (recoveryDampRemainingSec > 0f &&
-            recoveryDampRemainingSec <= (recoveryDampDurationSec - recoveryDampMinSec)
+            recoveryDampRemainingSec <= (recoveryDampActiveDurationSec - minHold)
         ) {
             val ex = predictedScreenEye.x - gyroForwardedCurrent.x
             val ey = predictedScreenEye.y - gyroForwardedCurrent.y
@@ -832,6 +915,8 @@ class HeadPoseFusion(
             val errRad = sqrt(ex * ex + ey * ey + ez * ez) / depthRef
             if (errRad < recoveryConvergedErrRad) {
                 recoveryDampRemainingSec = 0f
+                recoveryDampActiveDurationSec = 0f
+                recoveryStrictOutlier = false
             }
         }
 
@@ -845,13 +930,18 @@ class HeadPoseFusion(
             (handheldDegradedVisualTauFloorSec - stationaryDegradedVisualTauFloorSec) * handheldGyroFactor
         val effDegradedMaxRaySpeed = maxStationaryDegradedVisualRaySpeedRadPerSec +
             (maxHandheldDegradedVisualRaySpeedRadPerSec - maxStationaryDegradedVisualRaySpeedRadPerSec) * handheldGyroFactor
+        val recFactor = if (recoveryStrictOutlier) 1f else handheldGyroFactor
+        val recTauFloor = stationaryRecoveryTauFloorSec +
+            (handheldDegradedVisualTauFloorSec - stationaryRecoveryTauFloorSec) * recFactor
+        val recMaxRaySpeed = maxStationaryRecoveryRaySpeedRadPerSec +
+            (maxHandheldDegradedVisualRaySpeedRadPerSec - maxStationaryRecoveryRaySpeedRadPerSec) * recFactor
         val smoothTimeSec = if (recoveryDampRemainingSec > 0f) {
-            maxOf(healthyTau, handheldDegradedVisualTauFloorSec)
+            maxOf(healthyTau, recTauFloor)
         } else {
             healthyTau + (maxOf(healthyTau, effDegradedTauFloor) - healthyTau) * (1f - predictionTrust)
         }
         val maxRaySpeed = if (recoveryDampRemainingSec > 0f) {
-            maxHandheldDegradedVisualRaySpeedRadPerSec
+            recMaxRaySpeed
         } else {
             effDegradedMaxRaySpeed +
                 (maxHealthyVisualRaySpeedRadPerSec - effDegradedMaxRaySpeed) * predictionTrust
@@ -945,7 +1035,11 @@ class HeadPoseFusion(
         avgCameraIntervalSec = 0.033f
         avgPipelineLatencySec = 0.045f
         recoveryDampRemainingSec = 0f
+        recoveryDampActiveDurationSec = 0f
+        recoveryStrictOutlier = false
         recentDeviceGyroRadPerSec = 0f
+        recentDeviceAngleExcursionRad = 0f
+        deviceStillDurationSec = 0f
         state = TrackingState.DEGRADING_TO_DEFAULT
         manualOverrideEye = null
     }

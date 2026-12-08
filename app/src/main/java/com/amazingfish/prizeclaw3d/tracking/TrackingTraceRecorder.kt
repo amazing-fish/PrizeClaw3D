@@ -63,9 +63,21 @@ object TrackingTraceCodec {
         ) : TraceEvent()
     }
 
+    data class TraceHeader(
+        val app: String = "",
+        val optics: String = "",
+        val model: String = "",
+        val surfaceWidthPx: Int = 1320,
+        val surfaceHeightPx: Int = 2848,
+        val vioKfx: Float = 1.0f,
+        val vioKfy: Float = 1.0f,
+        val vioLagMs: Float = 0.0f
+    )
+
     data class ParsedTrace(
         val meta: TraceMeta?,
-        val events: List<TraceEvent>
+        val events: List<TraceEvent>,
+        val header: TraceHeader? = null
     )
 
     fun encodeMeta(meta: TraceMeta): String {
@@ -160,12 +172,27 @@ object TrackingTraceCodec {
      * deterministic offline JVM replay.
      */
     fun parseLines(lines: Sequence<String>): ParsedTrace {
+        var header: TraceHeader? = null
         var meta: TraceMeta? = null
         val events = ArrayList<TraceEvent>(1024)
         for (rawLine in lines) {
             val line = rawLine.trim()
             if (line.isEmpty() || !line.startsWith("{")) continue
             when (extractString(line, "type")) {
+                "header" -> {
+                    val surf = extractFloatArray(line, "surf_px", 2)
+                    val kfx = extractFloat(line, "vio_kfx") ?: 1.0f
+                    header = TraceHeader(
+                        app = extractString(line, "app") ?: "",
+                        optics = extractString(line, "optics") ?: "",
+                        model = extractString(line, "model") ?: "",
+                        surfaceWidthPx = surf?.get(0)?.toInt() ?: 1320,
+                        surfaceHeightPx = surf?.get(1)?.toInt() ?: 2848,
+                        vioKfx = kfx,
+                        vioKfy = extractFloat(line, "vio_kfy") ?: kfx,
+                        vioLagMs = extractFloat(line, "vio_lag_ms") ?: 0.0f
+                    )
+                }
                 "meta" -> {
                     val intr = CameraIntrinsics(
                         fx = extractFloat(line, "fx") ?: 520f,
@@ -252,7 +279,7 @@ object TrackingTraceCodec {
                 }
             }
         }
-        return ParsedTrace(meta, events)
+        return ParsedTrace(meta, events, header)
     }
 
     private fun findValueStart(json: String, key: String): Int {
@@ -567,12 +594,20 @@ object TrackingTraceReplayer {
     fun replay(
         trace: TrackingTraceCodec.ParsedTrace,
         renderTimestampsNanos: List<Long>? = null,
-        enableVioSelfCal: Boolean = true
+        enableVioSelfCal: Boolean = true,
+        seedVioFromHeader: Boolean = false
     ): ReplayOutput {
         val meta = requireNotNull(trace.meta) { "Trace must include a meta header" }
         val rawGyro = RawGyroRingBuffer(capacity = RawGyroRingBuffer.DEFAULT_CAPACITY)
         val calibrator = UserFaceCalibrator()
         val vioSelfCal = VioCameraSelfCalibrator()
+        if (enableVioSelfCal && seedVioFromHeader) {
+            trace.header?.let { h ->
+                if (h.vioKfx > 0f) {
+                    vioSelfCal.seedFromPrior(h.vioKfx, h.vioLagMs)
+                }
+            }
+        }
         val fusion = HeadPoseFusion(rawGyroBuffer = rawGyro)
 
         val scheduled = ArrayList<Pair<Long, Any>>(trace.events.size + (renderTimestampsNanos?.size ?: 0))
