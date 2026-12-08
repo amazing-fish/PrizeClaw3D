@@ -283,11 +283,14 @@ class FilamentRenderer(
             }
             lastFrameNanos = nowNanos
 
-            // 1. Step 120Hz Jolt Physics + render interpolation + Spring Bones + tactile haptics.
+            // 1. Step 120Hz Jolt Physics + render interpolation + Spring Bones + tactile haptics v2.
             val snapBuf = physics.step(dtSec)
             springSolver.stepFromSnapshot(snapBuf, dtSec)
             clawScene.applyPhysicsSnapshot(snapBuf, springSolver)
-            haptics.processPhysicsEvents(physics.hapticBits(), physics.motorSpeedNorm())
+            val hapticBits = physics.hapticBits()
+            val motorSpeedNorm = physics.motorSpeedNorm()
+            val contactImpulseNorm = physics.contactImpulseNorm()
+            haptics.processPhysicsEvents(hapticBits, motorSpeedNorm, contactImpulseNorm)
 
             val newlyWon = physics.newlyWonPlushMask()
             if (newlyWon != 0) {
