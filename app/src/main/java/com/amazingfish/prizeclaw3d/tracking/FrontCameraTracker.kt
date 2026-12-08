@@ -38,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -59,7 +60,8 @@ class FrontCameraTracker(
     private val gyroRingBuffer: GyroRingBuffer,
     private val rawGyroRingBuffer: RawGyroRingBuffer,
     private val telemetry: OpticalTelemetry,
-    private val traceRecorder: TrackingTraceRecorder? = null
+    private val traceRecorder: TrackingTraceRecorder? = null,
+    private val vioCalibrationStore: VioCalibrationStore = SharedPreferencesVioCalibrationStore(context)
 ) {
     enum class PreferredDelegate(val label: String) {
         GPU("GPU"),
@@ -134,6 +136,12 @@ class FrontCameraTracker(
     private val cameraClockCalibrator = ClockDomainCalibrator()
     private val faceCalibrator = UserFaceCalibrator()
     private val vioSelfCalibrator = VioCameraSelfCalibrator()
+    private val vioStateLock = Any()
+    @Volatile
+    private var activeVioHardwareKey: String? = null
+    private var lastPersistedKf: Float = Float.NaN
+    private var lastPersistedLagMs: Float = Float.NaN
+    private var lastFaceCalKf: Float = 1.0f
     private var lastSubmittedTimestampMs = 0L
     private var lastAdjustedExposureBootNanos = 0L
 
@@ -197,7 +205,8 @@ class FrontCameraTracker(
         val vioKfx: Float = 1.0f,
         val vioKfy: Float = 1.0f,
         val vioLagMs: Float = 0.0f,
-        val vioSamples: Int = 0
+        val vioSamples: Int = 0,
+        val vioSource: String = "NOMINAL"
     )
 
     @Volatile
@@ -234,7 +243,8 @@ class FrontCameraTracker(
             vioKfx = vioSnap.kfx,
             vioKfy = vioSnap.kfy,
             vioLagMs = vioSnap.lagOffsetMs,
-            vioSamples = vioSnap.sampleCount
+            vioSamples = vioSnap.sampleCount,
+            vioSource = vioSnap.source.name
         )
     }
 
@@ -248,12 +258,36 @@ class FrontCameraTracker(
         inFlight.set(false)
         inFlightStartedBootNanos = 0L
         cameraClockCalibrator.reset()
-        vioSelfCalibrator.reset()
         lastAdjustedExposureBootNanos = 0L
         lastKnownCropRegion = null
         lastKnownZoomRatio = 1.0f
         exposureBySensorTs.clear()
-        hardwareProfile = AndroidDeviceCalibration.readFrontCameraProfile(context, screenSpec)
+        val profile = AndroidDeviceCalibration.readFrontCameraProfile(context, screenSpec)
+        hardwareProfile = profile
+        synchronized(vioStateLock) {
+            vioSelfCalibrator.reset()
+            faceCalibrator.reset()
+            val hwKey = profile?.let { VioCalibrationKey.fromProfile(it) }
+            activeVioHardwareKey = hwKey
+            val k = profile?.lensIntrinsic5
+            if (k != null && k.size >= 4 && k[0] > 10f && k[1] > 10f) {
+                vioSelfCalibrator.markFactoryCalibrated()
+            }
+            val saved = hwKey?.let { vioCalibrationStore.load(it) }
+            if (saved != null) {
+                vioSelfCalibrator.seedFromPrior(
+                    kf = saved.kf,
+                    lagOffsetMs = saved.lagOffsetMs,
+                    fromPersistedStore = true
+                )
+                lastPersistedKf = saved.kf
+                lastPersistedLagMs = saved.lagOffsetMs
+            } else {
+                lastPersistedKf = Float.NaN
+                lastPersistedLagMs = Float.NaN
+            }
+            lastFaceCalKf = vioSelfCalibrator.snapshot().kfx
+        }
         cameraExecutor = Executors.newSingleThreadExecutor { r ->
             Thread({
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
@@ -762,15 +796,41 @@ class FrontCameraTracker(
             observation = obs
         )
 
-        vioSelfCalibrator.onObservation(
-            expBootNanos = meta.exposureMidpointBootNanos,
-            rawObs = obs,
-            nominalIntrinsics = meta.intrinsics,
-            imageHorizontallyMirrored = mirrorHorizontalX,
-            rawGyroBuffer = rawGyroRingBuffer
-        )
-        val effIntrinsics = vioSelfCalibrator.adjustIntrinsics(meta.intrinsics)
-        val adjExpNs = vioSelfCalibrator.adjustExposureNanos(meta.exposureMidpointBootNanos)
+        val effIntrinsics: CameraIntrinsics
+        val adjExpNs: Long
+        synchronized(vioStateLock) {
+            vioSelfCalibrator.onObservation(
+                expBootNanos = meta.exposureMidpointBootNanos,
+                rawObs = obs,
+                nominalIntrinsics = meta.intrinsics,
+                imageHorizontallyMirrored = mirrorHorizontalX,
+                rawGyroBuffer = rawGyroRingBuffer
+            )
+            val vioSnap = vioSelfCalibrator.snapshot()
+            if (abs(vioSnap.kfx - lastFaceCalKf) >= 0.04f) {
+                faceCalibrator.reset()
+                lastFaceCalKf = vioSnap.kfx
+            }
+            val hwKey = activeVioHardwareKey
+            if (hwKey != null && vioSnap.source == VioCameraSelfCalibrator.CalibrationSource.CONVERGED) {
+                val kfChanged = lastPersistedKf.isNaN() || abs(vioSnap.kfx - lastPersistedKf) >= 0.01f
+                val lagChanged = lastPersistedLagMs.isNaN() || abs(vioSnap.lagOffsetMs - lastPersistedLagMs) >= 5.0f
+                if (kfChanged || lagChanged) {
+                    vioCalibrationStore.save(
+                        hwKey,
+                        PersistedVioCalibration(
+                            kf = vioSnap.kfx,
+                            lagOffsetMs = vioSnap.lagOffsetMs,
+                            updatedEpochMs = System.currentTimeMillis()
+                        )
+                    )
+                    lastPersistedKf = vioSnap.kfx
+                    lastPersistedLagMs = vioSnap.lagOffsetMs
+                }
+            }
+            effIntrinsics = vioSelfCalibrator.adjustIntrinsics(meta.intrinsics)
+            adjExpNs = vioSelfCalibrator.adjustExposureNanos(meta.exposureMidpointBootNanos)
+        }
         val effExpNs = if (lastAdjustedExposureBootNanos > 0L && adjExpNs <= lastAdjustedExposureBootNanos) {
             lastAdjustedExposureBootNanos + 1_000_000L
         } else {

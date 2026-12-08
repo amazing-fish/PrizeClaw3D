@@ -413,13 +413,19 @@ class MainActivity : AppCompatActivity() {
         val traceSuffix = if (lastTraceStatus.isNotEmpty()) "\nTrace  : $lastTraceStatus" else ""
         val opticsSuffix = "\nOptics : Physical"
         val scrJitOk = if (q.probeBackJitterPx <= com.amazingfish.prizeclaw3d.telemetry.QualityTelemetry.SCREEN_JITTER_PASS_PX) "PASS" else "HIGH"
+        val vioSrcTag = when (vioCal.source) {
+            com.amazingfish.prizeclaw3d.tracking.VioCameraSelfCalibrator.CalibrationSource.CONVERGED -> "LOCKED"
+            com.amazingfish.prizeclaw3d.tracking.VioCameraSelfCalibrator.CalibrationSource.PERSISTED -> "SAVED"
+            com.amazingfish.prizeclaw3d.tracking.VioCameraSelfCalibrator.CalibrationSource.FACTORY_CALIBRATED -> "LENS"
+            com.amazingfish.prizeclaw3d.tracking.VioCameraSelfCalibrator.CalibrationSource.NOMINAL -> "TILT-2S"
+        }
         val qualitySuffix = String.format(
             Locale.US,
             "\nM2P    : p50 %.0f / p95 %.0f ms (n=%d)" +
                 "\nPred   : horizon %.0f ms | residual≈%.0f ms" +
                 "\nStages : exp→res %.0f | res→smp %.0f | smp→pres %.0f ms" +
                 "\nCam    : e2a %.0f | a2s %.0f | s2r %.0f ms" +
-                "\nVioCal : kfx %.2f kfy %.2f lag %+.0fms (n=%d)" +
+                "\nVioCal : kf %.2f [%s] lag %+.0fms (n=%d)" +
                 "\nScrJit : mid %.2f / back %.2f px [%s]" +
                 "\nFrames : jank %d/%d @%.0fHz | FaceLoss %.0f%% | Therm %s" +
                 "\nDevice : %s",
@@ -427,7 +433,7 @@ class MainActivity : AppCompatActivity() {
             q.horizonP50Ms, q.m2pP50Ms - q.horizonP50Ms,
             q.e2rP50Ms, q.r2sP50Ms, q.s2pP50Ms,
             q.e2aP50Ms, q.a2sP50Ms, q.s2rP50Ms,
-            vioCal.kfx, vioCal.kfy, vioCal.lagOffsetMs, vioCal.sampleCount,
+            vioCal.kfx, vioSrcTag, vioCal.lagOffsetMs, vioCal.sampleCount,
             q.probeMidJitterPx, q.probeBackJitterPx, scrJitOk,
             q.jankCount, q.frameCount, q.refreshHz, q.faceLossRatio * 100f, q.thermal,
             deviceSummary.ifEmpty { "..." }

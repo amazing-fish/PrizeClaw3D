@@ -644,6 +644,7 @@ object TrackingTraceReplayer {
         val outFrames = ArrayList<ReplayedFrame>(1024)
         val modes = ArrayList<EyeTrackingMode>(512)
         var lastAdjExpNs = 0L
+        var lastFaceCalKf = vioSelfCal.snapshot().kfx
 
         for ((_, item) in scheduled) {
             when (item) {
@@ -666,6 +667,11 @@ object TrackingTraceReplayer {
                                 imageHorizontallyMirrored = meta.imageHorizontallyMirrored,
                                 rawGyroBuffer = rawGyro
                             )
+                            val vioSnap = vioSelfCal.snapshot()
+                            if (kotlin.math.abs(vioSnap.kfx - lastFaceCalKf) >= 0.04f) {
+                                calibrator.reset()
+                                lastFaceCalKf = vioSnap.kfx
+                            }
                         }
                         val effIntrinsics = if (enableVioSelfCal) {
                             vioSelfCal.adjustIntrinsics(meta.intrinsics)

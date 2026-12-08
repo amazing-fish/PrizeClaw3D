@@ -47,7 +47,8 @@ data class DeviceInfo(
     val vioKfx: Float = 1.0f,
     val vioKfy: Float = 1.0f,
     val vioLagMs: Float = 0.0f,
-    val optics: String = "PHYSICAL_WINDOW"
+    val optics: String = "PHYSICAL_WINDOW",
+    val vioSource: String = "NOMINAL"
 ) {
     fun toHeaderJson(schema: String = "prizeclaw-trace/2"): String {
         fun f(v: Float, d: Int = 2) = if (v.isFinite()) String.format(Locale.US, "%.${d}f", v) else "null"
@@ -89,6 +90,7 @@ data class DeviceInfo(
         sb.append(",\"vio_kfx\":").append(f(vioKfx, 3))
         sb.append(",\"vio_kfy\":").append(f(vioKfy, 3))
         sb.append(",\"vio_lag_ms\":").append(f(vioLagMs, 1))
+        sb.append(",\"vio_src\":").append(q(vioSource))
         sb.append(",\"thermal\":").append(q(thermal))
         sb.append('}')
         return sb.toString()
