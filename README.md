@@ -52,6 +52,9 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
   - **温和手持倾角多帧滑动锚点（`VioCameraSelfCalibrator`）**：新增 `0.50s / 0.075 rad / cos>=0.88` 滑动锚点准入窗口，兼顾 `~16°/s` 轻缓倾角收敛与静止微抖零误触发
   - **正方形屏幕 DPI 归一化 & 唯一机台契约 & 锚点同期重置（`DeviceCalibration` / `CabinetDimensions` / `TrackingTraceRecorder`）**：消除 `3.2%` OEM 非等比 DPI 垂直压缩畸变，冻结单一 `0.74×0.74×1.68 m` 几何源，并在 `|Δkf|>=0.04` 时重置 `UserFaceCalibrator`；新增 [`ProjectionLengthSolidificationTest`](app/src/test/java/com/amazingfish/prizeclaw3d/ProjectionLengthSolidificationTest.kt) 6 项回归测试（全量 76 项单测通过）
   - **M2 (`v1.x`) & M3 (`v2.x`) 执行拆解**：见 [docs/ROADMAP_M2_M3.md](docs/ROADMAP_M2_M3.md) 及跟踪 Issue `#34`–`#40`
+- [x] **v1.0.0（首个可完整游玩街机里程碑：JniBridge v2 + 6 款结构差异娃娃 + 街机投币/倒计时/急停循环与图鉴，Issues #34 / #35，PR #42 / #43）**
+  - **Jolt Physics 技能抓爪物理与 JniBridge v2（Issue #35，PR #42）**：修复抓力下限误钳位、触底钢丝绳过放、单值 `lastWonPlush` 多赢覆盖及硬编码偏移（冻结 `SnapshotLayout` v2 `OUTPUT_FLOAT_COUNT = 112` 与 `ClawSnapshotLayoutTest`）；引入真实二段式电磁抓力曲线（`0.132 → 0.064 N·m` + 顶轨阻停冲量，`13.1%` 抬升滑脱张力）、下爪 80ms 防抖中段急停 `triggerStopDescent()`、6 款复合凸包娃娃（`Mochi Cat` / `Lop Bunny` / `Chubby Bear` / `Pancake Whale` / `Shiba Loaf` / `Octo Star`）与接物槽跨局保留/自动补货；切换 `JobSystemSingleThreaded` 将 120Hz 单步耗时压缩至 **`40.7 μs/step`**（288 局无头压测 0 穿模/0 飞出/0 NaN，技能单调性 `45.8% > 43.8% > 22.9%`，6 娃娃难度分布 `15.6%–75.0%`）；同时校正近垂直瞄准投影主光并柔化背景网格对比度
+  - **纯 Kotlin 玩法循环与持久化图鉴（Issue #34，PR #43）**：新增无 Android 依赖的 `PlushCatalog`、`CollectionStore` / `CollectionJsonCodec`（版本化抗损坏 JSON 持久化）与 `GameSessionController`（初始 5 币 + 归零免费 `+5 COIN` 补币、推杆自动投币、25s 瞄准倒计时与超时自动落爪、`onPause` 暂停冻结计时、落爪动态切换 `STOP!` 急停、原子 `AtomicInteger` 多赢位掩码结算、连胜与压哨入洞恢复连胜）；主界面点击顶部徽章可打开轻量化奖品图鉴弹窗（含 `Restock Tray` 与 `+5 Coins`），全套 QA HUD 与轨迹录制能力完整保留（JVM 全量 86/86 单元测试通过）
 
 ## 构建与验证
 
@@ -62,12 +65,12 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
 # 2. 编译 Filament 材质与暖棚 IBL（已预编译于 app/src/main/assets/）
 ./scripts/build_assets.sh
 
-# 3. 运行 Linux 无头 100 次 Jolt 连续抓取压力测试
+# 3. 运行 Linux 无头 288 局 Jolt 连续抓取与技能单调性压力测试
 cmake -S app/src/main/cpp -B build-headless -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_HEADLESS_TEST=ON
 cmake --build build-headless --target prizeclaw_stress_test -j$(nproc)
 ./build-headless/prizeclaw_stress_test
 
-# 4. 运行全部 JVM 数学/光学/滤波/弹性单元测试并打包 Android APK
+# 4. 运行全部 JVM 数学/光学/滤波/物理布局/玩法循环单元测试并打包 Android APK
 gradle testDebugUnitTest assembleDebug
 ```
 
@@ -75,6 +78,6 @@ gradle testDebugUnitTest assembleDebug
 
 ## 安装与升级（固定签名）
 
-- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.0` / `v0.6.1` / `v0.6.2` / `v0.7.0` / `v0.7.1` 升级到 `v0.7.2-projection-lock` 均可直接覆盖安装，无需卸载重装**。
+- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.x` / `v0.7.x` 升级到 `v1.0.0` 均可直接覆盖安装，无需卸载重装**。
 - `v0.5.1` 及更早版本由 CI 临时密钥签名，从这些旧版本升级时需先卸载一次，之后不再需要。
 - 发布流水线从仓库 Secrets（`APK_SIGNING_KEYSTORE_B64` / `APK_SIGNING_STORE_PASSWORD` / `APK_SIGNING_KEY_ALIAS` / `APK_SIGNING_KEY_PASSWORD`）解码签名密钥，缺失时直接失败，并在发布前用 `apksigner` 校验证书指纹；本地构建未设置 `PRIZECLAW_KEYSTORE_*` 环境变量时仍使用本机默认 debug 密钥。
