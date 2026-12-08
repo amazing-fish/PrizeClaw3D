@@ -16,7 +16,7 @@ import kotlin.math.min
  *  2. Effective exposure timestamp offset `lagOffsetMs` relative to the nominal camera timestamp.
  *
  * Strictly zero device allowlists:
- *  - Stationary / pure-head-translation / small-tremor segments (`angle < 0.045 rad` or `vis/gyro`
+ *  - Stationary / pure-head-translation / small-tremor segments (`angle < 0.025 rad` or `vis/gyro`
  *    mismatch) are never admitted.
  *  - Factory-calibrated lenses (`calibratedFromLensIntrinsic == true`) require more samples and a
  *    tighter deadband around `1.0f` to avoid drifting away from accurate calibrations.

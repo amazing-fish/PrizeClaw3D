@@ -40,6 +40,9 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
   - **在线 VIO 自标定、裁剪内参与 Choreographer 去重（Issue #16，PR #19）**：支持 `SCALER_CROP_REGION` / `CONTROL_ZOOM_RATIO` / 非正方形物理像素归一化、跨设备 `VioCameraSelfCalibrator` `(kfx, kfy, lagOffsetMs)` 自标定、`EDGE_HOLD` 广角球面半径保护、`Choreographer.doFrame` 时间戳去重与 HUD 文本缓存
 - [x] **v0.6.2（`v0.6.2-choreo-hotfix`：Issue #21 LTPO 渲染循环保活热修复）**
   - **永不断链的 Choreographer 渲染循环与单调时间戳保护（Issue #21）**：修复 `v0.6.1` 中提前 `return` 未重投递 `postFrameCallback` 导致 SGT-AL10 LTPO 切帧时物理/追踪/Touch Sim 整环停摆的问题；引入 [`ChoreographerFrameGate`](app/src/main/java/com/amazingfish/prizeclaw3d/telemetry/QualityMath.kt) 区分 `< 2 ms` 重复派发与刷新率切换、保障 `renderer.beginFrame` 严格单调并增加 500ms UI 看门狗自愈
+- [x] **v0.7.0（`v0.7.0-headtrack-optics`：头部追踪去冗余 + 物理单一光学 + 1:1 正方比例落地机台，Issues #23 / #24 / #25）**
+  - **头部追踪去冗余与线程调度升级（Issue #24，PR #26）**：修复 `HeadPoseFusion` 中 `roughZ` 死锁与双重 Huber/`innovationScale` 压缩，改为物理速度门控与按设备角速度包络区分静止摆头（`2.20 rad/s`、`32ms`）与手持防抖（`0.32 rad/s`、`65ms`）的增益调度；`FrontCameraTracker` 提升至 `THREAD_PRIORITY_DISPLAY`、正立推理长边 `<= 320 px` 并默认以 GPU delegate 启动；新增实机 `Issue23HeadTrackingRegressionTest`
+  - **锁定物理光学、各向同性 VIO 标定与真实比例正方形机台（Issue #25，PR #27）**：移除 `DIORAMA_LEGACY`、`ProjectionMode` 与 `Optics` 切换持久化，全链路锁定 `PHYSICAL_WINDOW` 并写入 `header.optics`；`VioCameraSelfCalibrator` 收敛为单一各向同性 `kf`（`kfx == kfy`）并增加 `vis/gyro` 与方向对齐准入；`ClawWorld` / `ClawMachineScene` 按真机落地机台比例 `0.74 × 0.74 × 1.68 m`（严格 `1:1` 正方形底面 + 踢脚底座 + 内嵌取物槽与投币门 + 凸出操控台 + 顶部灯箱）重建（100 次 Jolt 压测 0 穿模/0 飞出/0 NaN）
 
 ## 构建与验证
 
@@ -63,6 +66,6 @@ gradle testDebugUnitTest assembleDebug
 
 ## 安装与升级（固定签名）
 
-- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.0-photo-window` 或 `v0.6.1-vio-rootfix` 升级到 `v0.6.2-choreo-hotfix` 均可直接覆盖安装，无需卸载重装**。
+- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.0` / `v0.6.1` / `v0.6.2` 升级到 `v0.7.0-headtrack-optics` 均可直接覆盖安装，无需卸载重装**。
 - `v0.5.1` 及更早版本由 CI 临时密钥签名，从这些旧版本升级时需先卸载一次，之后不再需要。
 - 发布流水线从仓库 Secrets（`APK_SIGNING_KEYSTORE_B64` / `APK_SIGNING_STORE_PASSWORD` / `APK_SIGNING_KEY_ALIAS` / `APK_SIGNING_KEY_PASSWORD`）解码签名密钥，缺失时直接失败，并在发布前用 `apksigner` 校验证书指纹；本地构建未设置 `PRIZECLAW_KEYSTORE_*` 环境变量时仍使用本机默认 debug 密钥。
