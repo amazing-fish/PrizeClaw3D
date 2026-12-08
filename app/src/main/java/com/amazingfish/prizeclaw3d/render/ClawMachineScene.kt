@@ -54,6 +54,10 @@ class ClawMachineScene(
     private val bodyRootEntities = IntArray(NativeClawPhysics.BODY_COUNT)
     private var cableEntity = 0
     private var gantryBridgeEntity = 0
+    private var aimReticleRingEntity = 0
+    private var aimReticleCenterEntity = 0
+    private var aimPlumbBeamEntity = 0
+    private val aimState = VerticalAimingCalculator.AimingGuideState()
 
     private data class SpringAttachment(
         val plushIndex: Int,
@@ -121,20 +125,20 @@ class ClawMachineScene(
             indirectLight = fallbackIbl
         }
 
-        // Warm 4000K near-overhead key light casting an accurate vertical aiming shadow directly below the claw
+        // Warm 4000K near-vertical overhead key light casting crisp aiming shadows directly below the claw
         val keyLight = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(1.0f, 0.94f, 0.85f)
-            .intensity(98_000f)
-            .direction(0.10f, -0.98f, -0.14f)
+            .intensity(105_000f)
+            .direction(0.03f, -0.998f, -0.05f)
             .castShadows(true)
             .shadowOptions(
                 LightManager.ShadowOptions().apply {
-                    mapSize = 1024
+                    mapSize = 2048
                     shadowCascades = 1
-                    constantBias = 0.002f
-                    normalBias = 0.7f
-                    blurWidth = 2.4f
+                    constantBias = 0.001f
+                    normalBias = 0.5f
+                    blurWidth = 1.8f
                 }
             )
             .build(engine, keyLight)
@@ -429,27 +433,37 @@ class ClawMachineScene(
         addStaticRenderable(
             MeshBuilder.createBox(engine, 0.018f, 0.020f, maxZ - minZ),
             railMetalMi,
-            translationMatrix(-innerW * 0.5f + 0.012f, railY + 0.015f, midZ)
+            translationMatrix(-innerW * 0.5f + 0.012f, railY + 0.015f, midZ),
+            castShadows = false,
+            receiveShadows = true
         )
         addStaticRenderable(
             MeshBuilder.createBox(engine, 0.018f, 0.020f, maxZ - minZ),
             railMetalMi,
-            translationMatrix(+innerW * 0.5f - 0.012f, railY + 0.015f, midZ)
+            translationMatrix(+innerW * 0.5f - 0.012f, railY + 0.015f, midZ),
+            castShadows = false,
+            receiveShadows = true
         )
 
         // 7. Tall Arcade Marquee Lightbox Crown (y in [ceilY=0.62, roofTopY=0.80], height = 0.18m)
+        // castShadows = false lets the overhead skylight pass through the illuminated ceiling
+        // so the claw hub & 3 prongs cast real vertical aiming shadows onto plushies and felt floor!
         val roofH = roofTopY - ceilY // 0.18
         val roofMidY = 0.5f * (ceilY + roofTopY)
         addStaticRenderable(
             MeshBuilder.createBox(engine, outerW, roofH, outerDepth),
             creamShellMi,
-            translationMatrix(0f, roofMidY, midZ)
+            translationMatrix(0f, roofMidY, midZ),
+            castShadows = false,
+            receiveShadows = true
         )
         // Top cornice crown molding
         addStaticRenderable(
             MeshBuilder.createBox(engine, outerW + 0.02f, 0.025f, outerDepth + 0.02f),
             terracottaMi,
-            translationMatrix(0f, roofTopY + 0.0125f, midZ)
+            translationMatrix(0f, roofTopY + 0.0125f, midZ),
+            castShadows = false,
+            receiveShadows = true
         )
         // Tall glowing front marquee lightbox panel
         addStaticRenderable(
@@ -558,6 +572,41 @@ class ClawMachineScene(
             MeshBuilder.createCylinder(engine, 0.0042f, 1.0f, 12),
             steelMi,
             identityMatrix()
+        )
+
+        // Vertical aiming drop reticle & plumb sight-line (pre-allocated, zero GC per frame)
+        val aimReticleMi = createCabinetMat(
+            0.96f, 0.50f, 0.36f,
+            emissive = floatArrayOf(0.85f, 0.40f, 0.24f),
+            roughness = 0.30f,
+            ao = 0f
+        )
+        val aimBeamMi = createCabinetMat(
+            0.98f, 0.80f, 0.58f,
+            emissive = floatArrayOf(0.55f, 0.36f, 0.22f),
+            roughness = 0.35f,
+            ao = 0f
+        )
+        aimReticleRingEntity = addDynamicRenderable(
+            MeshBuilder.createFlatRing(engine, innerRadius = 0.068f, outerRadius = 0.078f, thickness = 0.0028f, segments = 32),
+            aimReticleMi,
+            identityMatrix(),
+            castShadows = false,
+            receiveShadows = false
+        )
+        aimReticleCenterEntity = addDynamicRenderable(
+            MeshBuilder.createCylinder(engine, 0.011f, 0.0030f, 16),
+            aimReticleMi,
+            identityMatrix(),
+            castShadows = false,
+            receiveShadows = false
+        )
+        aimPlumbBeamEntity = addDynamicRenderable(
+            MeshBuilder.createCylinder(engine, 0.0018f, 1.0f, 8),
+            aimBeamMi,
+            identityMatrix(),
+            castShadows = false,
+            receiveShadows = false
         )
 
         // Body 0: Gantry Carriage
@@ -777,6 +826,44 @@ class ClawMachineScene(
         val attachHz = hz + 2f * (hqy * hqz + hqw * hqx) * 0.030f
         updateCableTransform(gx, gy - 0.020f, gz, attachHx, attachHy, attachHz)
 
+        // Update vertical aiming reticle & plumb sight-line directly below claw hub
+        val currentPhase = NativeClawPhysics.GamePhase.fromInt(
+            snapshotBuffer[ClawSnapshotLayout.IDX_PHASE].toInt()
+        )
+        VerticalAimingCalculator.compute(hx, hy, hz, currentPhase, aimState)
+        val ringInst = tm.getInstance(aimReticleRingEntity)
+        val centerInst = tm.getInstance(aimReticleCenterEntity)
+        val beamInst = tm.getInstance(aimPlumbBeamEntity)
+        if (aimState.visible) {
+            if (ringInst != 0) {
+                Matrix.setIdentityM(tmpMat, 0)
+                Matrix.translateM(tmpMat, 0, aimState.reticleX, aimState.reticleY, aimState.reticleZ)
+                Matrix.scaleM(tmpMat, 0, aimState.ringScale, 1f, aimState.ringScale)
+                tm.setTransform(ringInst, tmpMat)
+            }
+            if (centerInst != 0) {
+                Matrix.setIdentityM(tmpMat, 0)
+                Matrix.translateM(tmpMat, 0, aimState.reticleX, aimState.reticleY, aimState.reticleZ)
+                tm.setTransform(centerInst, tmpMat)
+            }
+            if (beamInst != 0) {
+                Matrix.setIdentityM(tmpMat, 0)
+                if (aimState.showBeam) {
+                    Matrix.translateM(tmpMat, 0, aimState.reticleX, aimState.beamMidY, aimState.reticleZ)
+                    Matrix.scaleM(tmpMat, 0, 1f, aimState.beamHeight, 1f)
+                } else {
+                    Matrix.scaleM(tmpMat, 0, 0f, 0f, 0f)
+                }
+                tm.setTransform(beamInst, tmpMat)
+            }
+        } else {
+            Matrix.setIdentityM(tmpMat, 0)
+            Matrix.scaleM(tmpMat, 0, 0f, 0f, 0f)
+            if (ringInst != 0) tm.setTransform(ringInst, tmpMat)
+            if (centerInst != 0) tm.setTransform(centerInst, tmpMat)
+            if (beamInst != 0) tm.setTransform(beamInst, tmpMat)
+        }
+
         // Apply secondary Spring Bone deflections
         for (att in springAttachments) {
             val inst = tm.getInstance(att.entity)
@@ -942,7 +1029,9 @@ class ClawMachineScene(
     private fun addDynamicRenderable(
         mesh: MeshBuilder.FilamentMesh,
         mi: MaterialInstance,
-        transform: FloatArray
+        transform: FloatArray,
+        castShadows: Boolean = true,
+        receiveShadows: Boolean = true
     ): Int {
         meshes.add(mesh)
         val entity = EntityManager.get().create()
@@ -950,8 +1039,8 @@ class ClawMachineScene(
             .boundingBox(mesh.boundingBox)
             .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, mesh.vertexBuffer, mesh.indexBuffer, 0, mesh.indexCount)
             .material(0, mi)
-            .castShadows(true)
-            .receiveShadows(true)
+            .castShadows(castShadows)
+            .receiveShadows(receiveShadows)
             .culling(true)
             .build(engine, entity)
 

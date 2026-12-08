@@ -354,4 +354,59 @@ object MeshBuilder {
 
         return b.build(engine)
     }
+
+    /**
+     * Thin horizontal annulus (ring) in the XZ plane centered at origin, used for the
+     * vertical claw aiming drop reticle on the playfield floor.
+     */
+    fun createFlatRing(
+        engine: Engine,
+        innerRadius: Float,
+        outerRadius: Float,
+        thickness: Float = 0.0025f,
+        segments: Int = 32
+    ): FilamentMesh {
+        val hh = thickness * 0.5f
+        val b = BuilderData()
+
+        // Top annular face (+Y)
+        val topStart = 0
+        for (i in 0..segments) {
+            val u = i.toFloat() / segments
+            val angle = u * 2.0 * PI
+            val ca = cos(angle).toFloat()
+            val sa = sin(angle).toFloat()
+            b.addVertex(innerRadius * ca, hh, innerRadius * sa, 0f, 1f, 0f, u, 0f)
+            b.addVertex(outerRadius * ca, hh, outerRadius * sa, 0f, 1f, 0f, u, 1f)
+        }
+        for (i in 0 until segments) {
+            val i0 = (topStart + i * 2).toShort()
+            val i1 = (topStart + i * 2 + 1).toShort()
+            val i2 = (topStart + (i + 1) * 2).toShort()
+            val i3 = (topStart + (i + 1) * 2 + 1).toShort()
+            b.indices.add(i0); b.indices.add(i2); b.indices.add(i3)
+            b.indices.add(i0); b.indices.add(i3); b.indices.add(i1)
+        }
+
+        // Outer rim wall
+        val outerStart = (b.positions.size / 3)
+        for (i in 0..segments) {
+            val u = i.toFloat() / segments
+            val angle = u * 2.0 * PI
+            val ca = cos(angle).toFloat()
+            val sa = sin(angle).toFloat()
+            b.addVertex(outerRadius * ca, -hh, outerRadius * sa, ca, 0f, sa, u, 0f)
+            b.addVertex(outerRadius * ca, +hh, outerRadius * sa, ca, 0f, sa, u, 1f)
+        }
+        for (i in 0 until segments) {
+            val i0 = (outerStart + i * 2).toShort()
+            val i1 = (outerStart + i * 2 + 1).toShort()
+            val i2 = (outerStart + (i + 1) * 2).toShort()
+            val i3 = (outerStart + (i + 1) * 2 + 1).toShort()
+            b.indices.add(i0); b.indices.add(i1); b.indices.add(i3)
+            b.indices.add(i0); b.indices.add(i3); b.indices.add(i2)
+        }
+
+        return b.build(engine)
+    }
 }

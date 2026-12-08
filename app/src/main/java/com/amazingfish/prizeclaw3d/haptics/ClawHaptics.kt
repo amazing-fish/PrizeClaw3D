@@ -6,11 +6,15 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
+import androidx.annotation.RequiresApi
+import com.amazingfish.prizeclaw3d.haptics.HapticPatternPlanner.PatternKind
 
 /**
- * Restrained Android tactile feedback (VibrationEffect) synchronized with gantry motor
- * motion, claw plush/floor contact, mechanical hinge latch, and prize chute wins.
+ * Tactile feedback v2 (Issue #37):
+ * Uses API 30+ [VibrationEffect.Composition] hardware primitives (`PRIMITIVE_LOW_TICK`,
+ * `PRIMITIVE_TICK`, `PRIMITIVE_CLICK`, plus API 31+ `PRIMITIVE_THUD` / `PRIMITIVE_QUICK_RISE`)
+ * scaled continuously by Jolt `contactImpulseNorm`, with seamless fallback to `OneShot`/`Waveform`
+ * on API 26–29 or devices without primitive support.
  */
 class ClawHaptics(context: Context) {
 
@@ -22,49 +26,166 @@ class ClawHaptics(context: Context) {
     }
 
     private val hasAmplitude: Boolean = vibrator?.hasAmplitudeControl() == true
-    private var lastMotorTickMs = 0L
-    private var lastTouchTickMs = 0L
+    private val supportsClick: Boolean
+    private val supportsTick: Boolean
+    private val supportsLowTick: Boolean
+    private val supportsThud: Boolean
+    private val supportsQuickRise: Boolean
 
-    fun processPhysicsEvents(hapticBits: Int, motorSpeedNorm: Float) {
+    private val planner = HapticPatternPlanner()
+    private val planBuffer = HapticPatternPlanner.HapticPlan()
+
+    var enabled: Boolean
+        get() = planner.enabled
+        set(value) {
+            planner.enabled = value
+        }
+
+    init {
+        val vib = vibrator
+        if (vib != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            supportsClick = safeSupportsPrimitive(vib, VibrationEffect.Composition.PRIMITIVE_CLICK)
+            supportsTick = safeSupportsPrimitive(vib, VibrationEffect.Composition.PRIMITIVE_TICK)
+            supportsLowTick = safeSupportsPrimitive(vib, VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                supportsThud = safeSupportsPrimitive(vib, VibrationEffect.Composition.PRIMITIVE_THUD)
+                supportsQuickRise = safeSupportsPrimitive(vib, VibrationEffect.Composition.PRIMITIVE_QUICK_RISE)
+            } else {
+                supportsThud = false
+                supportsQuickRise = false
+            }
+        } else {
+            supportsClick = false
+            supportsTick = false
+            supportsLowTick = false
+            supportsThud = false
+            supportsQuickRise = false
+        }
+    }
+
+    fun processPhysicsEvents(
+        hapticBits: Int,
+        motorSpeedNorm: Float,
+        contactImpulseNorm: Float = 0.5f
+    ) {
         val vib = vibrator ?: return
         if (!vib.hasVibrator()) return
-        val nowMs = SystemClock.uptimeMillis()
 
-        // Priority 1: Cozy prize won double-tap celebration
-        if ((hapticBits and NativeClawPhysics.HAPTIC_WIN) != 0) {
-            val timings = longArrayOf(0, 32, 60, 65)
-            val amps = if (hasAmplitude) intArrayOf(0, 95, 0, 155) else intArrayOf(0, 255, 0, 255)
-            vib.vibrate(VibrationEffect.createWaveform(timings, amps, -1))
-            return
-        }
+        planner.plan(
+            nowMs = SystemClock.uptimeMillis(),
+            hapticBits = hapticBits,
+            motorSpeedNorm = motorSpeedNorm,
+            contactImpulseNorm = contactImpulseNorm,
+            out = planBuffer
+        )
 
-        // Priority 2: Mechanical hinge close / release click
-        if ((hapticBits and NativeClawPhysics.HAPTIC_GRIP_CLOSE) != 0) {
-            pulse(vib, 24L, 78)
-            return
+        when (planBuffer.kind) {
+            PatternKind.NONE -> return
+            PatternKind.PRIZE_WIN -> emitWinCelebration(vib)
+            PatternKind.STOP_DESCENT -> emitStopDescentSnap(vib, planBuffer)
+            PatternKind.GRIP_CLOSE -> emitSinglePrimitiveOrFallback(
+                vib,
+                supported = supportsClick,
+                primitiveId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) VibrationEffect.Composition.PRIMITIVE_CLICK else 0,
+                plan = planBuffer
+            )
+            PatternKind.GRIP_RELEASE -> emitSinglePrimitiveOrFallback(
+                vib,
+                supported = supportsTick,
+                primitiveId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) VibrationEffect.Composition.PRIMITIVE_TICK else 0,
+                plan = planBuffer
+            )
+            PatternKind.TOUCH_ACRYLIC -> emitSinglePrimitiveOrFallback(
+                vib,
+                supported = supportsTick,
+                primitiveId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) VibrationEffect.Composition.PRIMITIVE_TICK else 0,
+                plan = planBuffer
+            )
+            PatternKind.TOUCH_PLUSH -> emitSinglePrimitiveOrFallback(
+                vib,
+                supported = supportsLowTick,
+                primitiveId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) VibrationEffect.Composition.PRIMITIVE_LOW_TICK else 0,
+                plan = planBuffer
+            )
+            PatternKind.TOUCH_FLOOR -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsThud) {
+                    emitCompositionPrimitive(vib, VibrationEffect.Composition.PRIMITIVE_THUD, planBuffer.primitiveScale)
+                } else {
+                    emitSinglePrimitiveOrFallback(
+                        vib,
+                        supported = supportsLowTick,
+                        primitiveId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) VibrationEffect.Composition.PRIMITIVE_LOW_TICK else 0,
+                        plan = planBuffer
+                    )
+                }
+            }
+            PatternKind.GANTRY_STEPPER -> emitSinglePrimitiveOrFallback(
+                vib,
+                supported = supportsLowTick,
+                primitiveId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) VibrationEffect.Composition.PRIMITIVE_LOW_TICK else 0,
+                plan = planBuffer
+            )
         }
-        if ((hapticBits and NativeClawPhysics.HAPTIC_GRIP_RELEASE) != 0) {
-            pulse(vib, 16L, 50)
-            return
-        }
+    }
 
-        // Priority 3: Soft plush / floor touch thud (debounced 140ms)
-        if ((hapticBits and NativeClawPhysics.HAPTIC_PLUSH_TOUCH) != 0 && nowMs - lastTouchTickMs > 140L) {
-            lastTouchTickMs = nowMs
-            pulse(vib, 18L, 55)
+    private fun emitWinCelebration(vib: Vibrator) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsClick) {
+            val comp = VibrationEffect.startComposition()
+                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.55f, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsQuickRise) {
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.90f, 55)
+            } else {
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.95f, 60)
+            }
+            vib.vibrate(comp.compose())
             return
         }
-        if ((hapticBits and NativeClawPhysics.HAPTIC_FLOOR_TOUCH) != 0 && nowMs - lastTouchTickMs > 140L) {
-            lastTouchTickMs = nowMs
-            pulse(vib, 14L, 42)
-            return
-        }
+        val timings = longArrayOf(0, 32, 60, 65)
+        val amps = if (hasAmplitude) intArrayOf(0, 95, 0, 165) else intArrayOf(0, 255, 0, 255)
+        vib.vibrate(VibrationEffect.createWaveform(timings, amps, -1))
+    }
 
-        // Priority 4: Subtle gantry stepper motor hum ticks while moving
-        if (motorSpeedNorm > 0.12f && nowMs - lastMotorTickMs > 95L) {
-            lastMotorTickMs = nowMs
-            val amp = (24 + motorSpeedNorm * 22f).toInt().coerceIn(22, 48)
-            pulse(vib, 10L, amp)
+    private fun emitStopDescentSnap(vib: Vibrator, plan: HapticPatternPlanner.HapticPlan) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsClick) {
+            val comp = VibrationEffect.startComposition()
+                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, plan.primitiveScale, 0)
+            if (supportsTick) {
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.62f, 18)
+            }
+            vib.vibrate(comp.compose())
+            return
+        }
+        pulse(vib, plan.fallbackDurationMs, plan.fallbackAmplitude)
+    }
+
+    private fun emitSinglePrimitiveOrFallback(
+        vib: Vibrator,
+        supported: Boolean,
+        primitiveId: Int,
+        plan: HapticPatternPlanner.HapticPlan
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supported) {
+            emitCompositionPrimitive(vib, primitiveId, plan.primitiveScale)
+            return
+        }
+        pulse(vib, plan.fallbackDurationMs, plan.fallbackAmplitude)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun emitCompositionPrimitive(vib: Vibrator, primitiveId: Int, scale: Float) {
+        val safeScale = if (scale.isFinite()) scale.coerceIn(0.05f, 1.0f) else 0.5f
+        val effect = VibrationEffect.startComposition()
+            .addPrimitive(primitiveId, safeScale)
+            .compose()
+        vib.vibrate(effect)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun safeSupportsPrimitive(vib: Vibrator, primitiveId: Int): Boolean {
+        return try {
+            vib.areAllPrimitivesSupported(primitiveId)
+        } catch (_: Throwable) {
+            false
         }
     }
 
