@@ -96,6 +96,7 @@ object DeviceInfoCollector {
             vioKfy = camera?.vioKfy ?: 1.0f,
             vioLagMs = camera?.vioLagMs ?: 0.0f,
             optics = "PHYSICAL_WINDOW",
+            vioSource = camera?.vioSource ?: "NOMINAL",
             thermal = thermalStatusName(context)
         )
     }

@@ -87,8 +87,20 @@ object DeviceCalibrationMath {
         val fallbackDpi = densityDpi.coerceIn(120, 800).toFloat()
         val xValid = rawXdpi in 100f..1000f && abs(rawXdpi - fallbackDpi) / fallbackDpi <= 0.35f
         val yValid = rawYdpi in 100f..1000f && abs(rawYdpi - fallbackDpi) / fallbackDpi <= 0.35f
-        val xdpi = if (xValid) rawXdpi else fallbackDpi
-        val ydpi = if (yValid) rawYdpi else fallbackDpi
+        var xdpi = if (xValid) rawXdpi else fallbackDpi
+        var ydpi = if (yValid) rawYdpi else fallbackDpi
+
+        // Modern smartphone OLED/LCD panels have square physical pixels; slight OEM EDID/panel
+        // xdpi/ydpi asymmetry (e.g., 478 vs 463 on SGT-AL10) causes ~3.2% vertical squash in
+        // PHYSICAL_WINDOW unless normalized to geometric-mean isotropic DPI.
+        if (xValid && yValid) {
+            val maxDpi = maxOf(xdpi, ydpi)
+            if (maxDpi > 0f && abs(xdpi - ydpi) / maxDpi <= 0.12f) {
+                val isoDpi = sqrt(xdpi * ydpi)
+                xdpi = isoDpi
+                ydpi = isoDpi
+            }
+        }
 
         val widthMeters = (widthPx.toDouble() / xdpi.toDouble()) * METERS_PER_INCH
         val heightMeters = (heightPx.toDouble() / ydpi.toDouble()) * METERS_PER_INCH

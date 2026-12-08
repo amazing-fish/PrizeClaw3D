@@ -7,21 +7,31 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Online cross-device Visual-Inertial Camera Self-Calibrator (Issues #16 / #25).
+ * Online cross-device Visual-Inertial Camera Self-Calibrator (Issues #16 / #25 / #32).
  *
  * Uses high-rate gyroscope deltas ([RawGyroRingBuffer]) as an angular ground-truth reference
- * over consecutive clean handheld-rotation face detections to jointly estimate:
+ * over clean handheld-rotation face detections to jointly estimate:
  *  1. Single isotropic focal-length multiplier `kf` (`kfx == kfy == kf`) so optical aspect ratio
  *     stays strictly 1:1 (never stretching squares into rectangles);
  *  2. Effective exposure timestamp offset `lagOffsetMs` relative to the nominal camera timestamp.
  *
  * Strictly zero device allowlists:
- *  - Stationary / pure-head-translation / small-tremor segments (`angle < 0.025 rad` or `vis/gyro`
- *    mismatch) are never admitted.
+ *  - Stationary / pure-head-translation / small-tremor segments (`angle < 0.025 rad`, tremor
+ *    cycles, or `vis/gyro` mismatch) are never admitted.
+ *  - Multi-frame sliding anchor admission (`MIN_ANCHOR_ANGLE_RAD = 0.075 rad`, `cos >= 0.88`)
+ *    allows gentle ~15–25 deg/s handheld tilts to converge within ~2 seconds while remaining
+ *    strictly immune to sustained hand tremor.
  *  - Factory-calibrated lenses (`calibratedFromLensIntrinsic == true`) require more samples and a
  *    tighter deadband around `1.0f` to avoid drifting away from accurate calibrations.
  */
 class VioCameraSelfCalibrator {
+
+    enum class CalibrationSource {
+        NOMINAL,
+        FACTORY_CALIBRATED,
+        PERSISTED,
+        CONVERGED
+    }
 
     companion object {
         val SHIFTS_MS = intArrayOf(-50, -40, -30, -20, -10, 0, 10, 20)
@@ -29,9 +39,14 @@ class VioCameraSelfCalibrator {
         private const val MAX_PAIRS = 64
         private const val MIN_DT_SEC = 0.025f
         private const val MAX_DT_SEC = 0.35f
+        private const val MAX_ANCHOR_DT_SEC = 0.50f
         private const val MAX_PITCH_STEP_DEG = 9.0f
         private const val MAX_YAW_STEP_DEG = 12.0f
         private const val MIN_ADMIT_ANGLE_RAD = 0.025f
+        private const val MIN_ANCHOR_ANGLE_RAD = 0.075f
+        private const val MIN_ANCHOR_COS_ALIGN = 0.88f
+        private const val ANCHOR_MIN_VIS_GYRO_RATIO = 0.55f
+        private const val ANCHOR_MAX_VIS_GYRO_RATIO = 1.85f
         private const val MIN_EXCITED_RAY_RAD = 0.025f
         private const val ADMIT_MIN_VIS_GYRO_RATIO = 0.45f
         private const val ADMIT_MAX_VIS_GYRO_RATIO = 2.05f
@@ -47,7 +62,8 @@ class VioCameraSelfCalibrator {
         val kfx: Float,
         val kfy: Float,
         val lagOffsetMs: Float,
-        val sampleCount: Int
+        val sampleCount: Int,
+        val source: CalibrationSource = CalibrationSource.NOMINAL
     )
 
     private data class PrevFrame(
@@ -68,45 +84,68 @@ class VioCameraSelfCalibrator {
     )
 
     private var prevFrame: PrevFrame? = null
+    private var anchorFrame: PrevFrame? = null
     private val pairs = ArrayDeque<MotionPair>(MAX_PAIRS)
 
     private var currentKf = 1.0f
     private var currentLagOffsetMs = 0.0f
     private var currentCalibratedLens = false
+    private var currentSource: CalibrationSource = CalibrationSource.NOMINAL
 
     @Synchronized
     fun snapshot(): Snapshot = Snapshot(
         kfx = currentKf,
         kfy = currentKf,
         lagOffsetMs = currentLagOffsetMs,
-        sampleCount = pairs.size
+        sampleCount = pairs.size,
+        source = currentSource
     )
 
     @Synchronized
     fun onFaceLost() {
         prevFrame = null
+        anchorFrame = null
     }
 
     @Synchronized
     fun reset() {
         prevFrame = null
+        anchorFrame = null
         pairs.clear()
         currentKf = 1.0f
         currentLagOffsetMs = 0.0f
         currentCalibratedLens = false
+        currentSource = CalibrationSource.NOMINAL
+    }
+
+    @Synchronized
+    fun markFactoryCalibrated() {
+        currentCalibratedLens = true
+        if (currentSource == CalibrationSource.NOMINAL) {
+            currentSource = CalibrationSource.FACTORY_CALIBRATED
+        }
     }
 
     /**
-     * Seeds online VIO calibration from a recorded trace header (used by offline replay on
-     * stationary-phone traces where runtime VIO self-calibration converged prior to recording).
+     * Seeds online VIO calibration from a persisted hardware calibration store or a recorded trace
+     * header (used by cold-start lock-in and offline stationary-phone replay).
      */
     @Synchronized
-    fun seedFromPrior(kf: Float, lagOffsetMs: Float = 0.0f) {
+    fun seedFromPrior(
+        kf: Float,
+        lagOffsetMs: Float = 0.0f,
+        fromPersistedStore: Boolean = false
+    ) {
         if (kf.isFinite() && kf in K_MIN..K_MAX) {
             currentKf = kf
         }
         if (lagOffsetMs.isFinite()) {
             currentLagOffsetMs = lagOffsetMs.coerceIn(-50f, 20f)
+        }
+        if (fromPersistedStore) {
+            currentSource = CalibrationSource.PERSISTED
+        } else if (currentKf != 1.0f && currentSource == CalibrationSource.NOMINAL) {
+            currentSource = CalibrationSource.CONVERGED
         }
     }
 
@@ -169,68 +208,139 @@ class VioCameraSelfCalibrator {
         )
         prevFrame = cur
         currentCalibratedLens = nominalIntrinsics.calibratedFromLensIntrinsic
-
-        if (prev == null || rawGyroBuffer == null || !rawGyroBuffer.hasSamples()) return
-        val dtSec = ((expBootNanos - prev.expBootNanos) * 1e-9).toFloat()
-        if (dtSec !in MIN_DT_SEC..MAX_DT_SEC) return
-        if (abs(effPitch - prev.pitchDeg) >= MAX_PITCH_STEP_DEG) return
-        if (abs(effYaw - prev.yawDeg) >= MAX_YAW_STEP_DEG) return
-
-        // Require sufficient gyro buffer coverage across EVERY candidate shift so boundary
-        // truncation never biases lagOffsetMs selection, and check gyro-ray consistency so
-        // head-translation sweeps with hand micro-tremor are rejected cleanly.
-        val drxNom = rxNom - prev.rxNom
-        val dryNom = ryNom - prev.ryNom
-        var maxAngleRad = 0f
-        var maxShiftGyroRayNorm = 0f
-        var anyShiftAligned = false
-        val startVec = Vec3(prev.rxNom, prev.ryNom, 1.0f)
-        val shiftInvQuats = Array(SHIFTS_MS.size) { si ->
-            val shiftNs = SHIFTS_MS[si] * 1_000_000L
-            val fromNs = prev.expBootNanos + shiftNs
-            val toNs = expBootNanos + shiftNs
-            if (fromNs <= 0L || toNs <= fromNs) return
-            val res = rawGyroBuffer.integrateDeltaQuat(fromNs, toNs)
-            if (res.intervalsIntegrated <= 0 || res.coverageRatio < MIN_GYRO_COVERAGE) {
-                return
-            }
-            if (res.angleRad > maxAngleRad) maxAngleRad = res.angleRad
-            val qConj = res.deltaQuat.conjugate()
-            val vRot = qConj.rotate(startVec)
-            if (vRot.z > 0.1f) {
-                val drxG = vRot.x / vRot.z - prev.rxNom
-                val dryG = vRot.y / vRot.z - prev.ryNom
-                if (drxNom * drxG + dryNom * dryG > 0f) {
-                    anyShiftAligned = true
-                }
-                val gyroRayNorm = hypot(drxG.toDouble(), dryG.toDouble()).toFloat()
-                if (gyroRayNorm > maxShiftGyroRayNorm) maxShiftGyroRayNorm = gyroRayNorm
-            }
-            qConj
+        if (currentCalibratedLens && currentSource == CalibrationSource.NOMINAL) {
+            currentSource = CalibrationSource.FACTORY_CALIBRATED
         }
-        if (maxAngleRad < MIN_ADMIT_ANGLE_RAD || !anyShiftAligned) {
-            return
-        }
-        val visNorm = hypot(drxNom.toDouble(), dryNom.toDouble()).toFloat()
-        if (maxShiftGyroRayNorm < 1e-3f) return
-        val visGyroRatio = visNorm / maxShiftGyroRayNorm
-        if (visGyroRatio !in ADMIT_MIN_VIS_GYRO_RATIO..ADMIT_MAX_VIS_GYRO_RATIO) {
+
+        if (rawGyroBuffer == null || !rawGyroBuffer.hasSamples()) {
+            if (anchorFrame == null) anchorFrame = cur
             return
         }
 
-        val pair = MotionPair(
-            rx0 = prev.rxNom,
-            ry0 = prev.ryNom,
-            drxNom = drxNom,
-            dryNom = dryNom,
-            shiftInvQuats = shiftInvQuats
-        )
+        var admittedPair = if (prev != null) {
+            tryBuildMotionPair(
+                from = prev,
+                to = cur,
+                rawGyroBuffer = rawGyroBuffer,
+                maxDtSec = MAX_DT_SEC,
+                minAngleRad = MIN_ADMIT_ANGLE_RAD,
+                minCosAlign = 0f,
+                minVisGyroRatio = ADMIT_MIN_VIS_GYRO_RATIO,
+                maxVisGyroRatio = ADMIT_MAX_VIS_GYRO_RATIO
+            )
+        } else {
+            null
+        }
+
+        val anchor = anchorFrame
+        if (admittedPair == null && anchor != null && anchor !== prev) {
+            val anchorDt = ((cur.expBootNanos - anchor.expBootNanos) * 1e-9).toFloat()
+            if (anchorDt > MAX_ANCHOR_DT_SEC ||
+                abs(cur.pitchDeg - anchor.pitchDeg) >= MAX_PITCH_STEP_DEG ||
+                abs(cur.yawDeg - anchor.yawDeg) >= MAX_YAW_STEP_DEG
+            ) {
+                anchorFrame = cur
+            } else if (anchorDt >= MIN_DT_SEC) {
+                admittedPair = tryBuildMotionPair(
+                    from = anchor,
+                    to = cur,
+                    rawGyroBuffer = rawGyroBuffer,
+                    maxDtSec = MAX_ANCHOR_DT_SEC,
+                    minAngleRad = MIN_ANCHOR_ANGLE_RAD,
+                    minCosAlign = MIN_ANCHOR_COS_ALIGN,
+                    minVisGyroRatio = ANCHOR_MIN_VIS_GYRO_RATIO,
+                    maxVisGyroRatio = ANCHOR_MAX_VIS_GYRO_RATIO
+                )
+            }
+        }
+
+        if (anchorFrame == null) {
+            anchorFrame = cur
+        }
+
+        val pair = admittedPair ?: return
+        anchorFrame = cur
         if (pairs.size >= MAX_PAIRS) {
             pairs.removeFirst()
         }
         pairs.addLast(pair)
 
         solveParameters()
+    }
+
+    private fun tryBuildMotionPair(
+        from: PrevFrame,
+        to: PrevFrame,
+        rawGyroBuffer: RawGyroRingBuffer,
+        maxDtSec: Float,
+        minAngleRad: Float,
+        minCosAlign: Float,
+        minVisGyroRatio: Float,
+        maxVisGyroRatio: Float
+    ): MotionPair? {
+        val dtSec = ((to.expBootNanos - from.expBootNanos) * 1e-9).toFloat()
+        if (dtSec !in MIN_DT_SEC..maxDtSec) return null
+        if (abs(to.pitchDeg - from.pitchDeg) >= MAX_PITCH_STEP_DEG) return null
+        if (abs(to.yawDeg - from.yawDeg) >= MAX_YAW_STEP_DEG) return null
+
+        // Require sufficient gyro buffer coverage across EVERY candidate shift so boundary
+        // truncation never biases lagOffsetMs selection, and check gyro-ray consistency so
+        // head-translation sweeps with hand micro-tremor are rejected cleanly.
+        val drxNom = to.rxNom - from.rxNom
+        val dryNom = to.ryNom - from.ryNom
+        val visNorm = hypot(drxNom.toDouble(), dryNom.toDouble()).toFloat()
+        if (visNorm < 1e-4f) return null
+
+        var maxAngleRad = 0f
+        var maxShiftGyroRayNorm = 0f
+        var anyShiftAligned = false
+        var bestShiftCos = -1f
+        val startVec = Vec3(from.rxNom, from.ryNom, 1.0f)
+        val shiftInvQuats = Array(SHIFTS_MS.size) { si ->
+            val shiftNs = SHIFTS_MS[si] * 1_000_000L
+            val fromNs = from.expBootNanos + shiftNs
+            val toNs = to.expBootNanos + shiftNs
+            if (fromNs <= 0L || toNs <= fromNs) return null
+            val res = rawGyroBuffer.integrateDeltaQuat(fromNs, toNs)
+            if (res.intervalsIntegrated <= 0 || res.coverageRatio < MIN_GYRO_COVERAGE) {
+                return null
+            }
+            if (res.angleRad > maxAngleRad) maxAngleRad = res.angleRad
+            val qConj = res.deltaQuat.conjugate()
+            val vRot = qConj.rotate(startVec)
+            if (vRot.z > 0.1f) {
+                val drxG = vRot.x / vRot.z - from.rxNom
+                val dryG = vRot.y / vRot.z - from.ryNom
+                val dot = drxNom * drxG + dryNom * dryG
+                if (dot > 0f) {
+                    anyShiftAligned = true
+                }
+                val gyroRayNorm = hypot(drxG.toDouble(), dryG.toDouble()).toFloat()
+                if (gyroRayNorm > maxShiftGyroRayNorm) maxShiftGyroRayNorm = gyroRayNorm
+                if (gyroRayNorm > 1e-3f) {
+                    val cosAlign = dot / (visNorm * gyroRayNorm)
+                    if (cosAlign > bestShiftCos) bestShiftCos = cosAlign
+                }
+            }
+            qConj
+        }
+        if (maxAngleRad < minAngleRad || !anyShiftAligned) {
+            return null
+        }
+        if (maxShiftGyroRayNorm < 1e-3f) return null
+        if (minCosAlign > 0f && bestShiftCos < minCosAlign) return null
+        val visGyroRatio = visNorm / maxShiftGyroRayNorm
+        if (visGyroRatio !in minVisGyroRatio..maxVisGyroRatio) {
+            return null
+        }
+
+        return MotionPair(
+            rx0 = from.rxNom,
+            ry0 = from.ryNom,
+            drxNom = drxNom,
+            dryNom = dryNom,
+            shiftInvQuats = shiftInvQuats
+        )
     }
 
     private fun solveForShift(shiftIdx: Int): Pair<Float, Double> {
@@ -322,6 +432,7 @@ class VioCameraSelfCalibrator {
 
         currentLagOffsetMs = SHIFTS_MS[chosenIdx].toFloat()
         currentKf = newKf
+        currentSource = CalibrationSource.CONVERGED
     }
 
     private fun median(buf: FloatArray, count: Int): Float {

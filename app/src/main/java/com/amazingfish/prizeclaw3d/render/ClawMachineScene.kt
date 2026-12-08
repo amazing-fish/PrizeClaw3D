@@ -65,22 +65,22 @@ class ClawMachineScene(
     private var currentApertureH = 0f
     private val tmpMat = FloatArray(16)
 
-    // Matches CabinetDims in ClawWorld.h exactly (0.74m x 0.74m x 1.68m real arcade proportions)
-    private val innerW = 0.68f       // Inner X: [-0.34, +0.34]
-    private val outerW = 0.74f       // Exterior X: [-0.37, +0.37]
-    private val minZ = -0.91f        // Inner back wall
-    private val maxZ = -0.23f        // Inner front glass
-    private val outerBackZ = -0.94f  // Exterior Z span = 0.74m (strict 1:1 square footprint)
-    private val outerFrontZ = -0.20f
-    private val floorY = -0.06f      // Waist-high playfield deck (0.82m above studioFloorY)
-    private val trayY = -0.56f       // Lower prize retrieval bin floor
-    private val plinthTopY = -0.80f  // Bottom of main cabinet body
-    private val studioFloorY = -0.88f// Grounded studio floor supporting toe-kick plinth
-    private val railY = 0.55f
-    private val ceilY = 0.62f
-    private val roofTopY = 0.80f     // Total cabinet height = 0.80 - (-0.88) = 1.68m
-    private val chuteMaxX = -0.10f
-    private val chuteMinZ = -0.47f
+    // Strictly sourced from CabinetDimensions (mirrors ClawWorld.h 0.74m x 0.74m x 1.68m square cabinet)
+    private val innerW = CabinetDimensions.INNER_WIDTH
+    private val outerW = CabinetDimensions.OUTER_WIDTH
+    private val minZ = CabinetDimensions.MIN_Z
+    private val maxZ = CabinetDimensions.MAX_Z
+    private val outerBackZ = CabinetDimensions.OUTER_BACK_Z
+    private val outerFrontZ = CabinetDimensions.OUTER_FRONT_Z
+    private val floorY = CabinetDimensions.FLOOR_Y
+    private val trayY = CabinetDimensions.TRAY_Y
+    private val plinthTopY = CabinetDimensions.PLINTH_TOP_Y
+    private val studioFloorY = CabinetDimensions.STUDIO_FLOOR_Y
+    private val railY = CabinetDimensions.RAIL_Y
+    private val ceilY = CabinetDimensions.CEIL_Y
+    private val roofTopY = CabinetDimensions.ROOF_TOP_Y
+    private val chuteMaxX = CabinetDimensions.CHUTE_MAX_X
+    private val chuteMinZ = CabinetDimensions.CHUTE_MIN_Z
 
     fun initMaterialsAndLighting() {
         plushMat = loadMaterial("materials/plush_velvet.filamat")
