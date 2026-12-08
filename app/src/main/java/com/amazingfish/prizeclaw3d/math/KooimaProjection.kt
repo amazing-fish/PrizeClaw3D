@@ -1,8 +1,6 @@
 package com.amazingfish.prizeclaw3d.math
 
 import kotlin.math.min
-import kotlin.math.tan
-import kotlin.math.tanh
 
 /**
  * Exact Robert Kooima (2009) Generalized Off-Axis Perspective Projection.
@@ -89,14 +87,6 @@ object KooimaProjection {
         )
     }
 
-    /** Legacy v0.5.1 diorama tuning (kept verbatim for [ProjectionMode.DIORAMA_LEGACY] A/B comparison). */
-    const val LEGACY_WINDOW_DEPTH_RATIO: Double = 1.78
-    const val LEGACY_PARALLAX_ANGLE_GAIN_X: Double = 1.65
-    const val LEGACY_PARALLAX_ANGLE_GAIN_Y: Double = 1.40
-    const val LEGACY_MAX_VIRTUAL_ANGLE_DEG: Double = 62.0
-    const val LEGACY_NEAR_VIRTUAL: Double = 0.05
-    const val LEGACY_FAR_VIRTUAL: Double = 25.0
-
     /** Physical-window eye distance guard (meters); tracker output is normally 0.2–1.0 m. */
     const val PHYSICAL_MIN_EYE_Z_M: Double = 0.10
     const val PHYSICAL_MAX_EYE_Z_M: Double = 2.00
@@ -104,37 +94,6 @@ object KooimaProjection {
     /** Deepest scene geometry behind z = 0 (studio room back wall at z = -2.05); far adds 2x this as margin. */
     const val SCENE_MAX_DEPTH_VIRTUAL: Double = 2.05
     const val PHYSICAL_MIN_FAR_VIRTUAL: Double = 40.0
-
-    /**
-     * Single entry point used by the renderer: maps the tracked physical eye to an off-axis camera
-     * according to [mode]. Both modes keep the exact z = 0 zero-parallax lock.
-     */
-    fun computeForMode(
-        mode: ProjectionMode,
-        physicalScreenWidthMeters: Double,
-        physicalScreenHeightMeters: Double,
-        eyePhysicalMeters: Vec3,
-        virtualWidthMeters: Double = DEFAULT_VIRTUAL_WIDTH_M
-    ): OffAxisCameraMatrices = when (mode) {
-        ProjectionMode.PHYSICAL_WINDOW -> computePhysicalWindow(
-            physicalScreenWidthMeters = physicalScreenWidthMeters,
-            physicalScreenHeightMeters = physicalScreenHeightMeters,
-            eyePhysicalMeters = eyePhysicalMeters,
-            virtualWidthMeters = virtualWidthMeters
-        )
-        ProjectionMode.DIORAMA_LEGACY -> computeForDioramaWindow(
-            physicalScreenWidthMeters = physicalScreenWidthMeters,
-            physicalScreenHeightMeters = physicalScreenHeightMeters,
-            eyePhysicalMeters = eyePhysicalMeters,
-            virtualWidthMeters = virtualWidthMeters,
-            windowDepthRatio = LEGACY_WINDOW_DEPTH_RATIO,
-            parallaxAngleGain = LEGACY_PARALLAX_ANGLE_GAIN_X,
-            parallaxAngleGainY = LEGACY_PARALLAX_ANGLE_GAIN_Y,
-            maxVirtualAngleDeg = LEGACY_MAX_VIRTUAL_ANGLE_DEG,
-            nearVirtual = LEGACY_NEAR_VIRTUAL,
-            farVirtual = LEGACY_FAR_VIRTUAL
-        )
-    }
 
     /**
      * Physically correct ("real photographic") window: eyeWorld = eyePhysical * S with
@@ -190,57 +149,6 @@ object KooimaProjection {
         return computeGeneral(
             aperture = aperture,
             eyeWorld = eyeWorld,
-            nearRequested = nearVirtual,
-            farRequested = farVirtual
-        )
-    }
-
-    /**
-     * Computes exact Robert Kooima off-axis projection calibrated for a smartphone diorama window.
-     *
-     * On a ~68mm wide phone held at ~450mm, raw d/W = 6.6 yields an 8.6 deg telephoto frustum
-     * that perceives as flat oblique shearing. By preserving the viewer's EXACT physical viewing
-     * angles (ex/ez, ey/ez) and physical depth modulation (ez / nominalViewingDistMeters) at a
-     * natural showcase window distance (windowDepthRatio * W_v, ~30 deg HFoV), this produces
-     * rich vanishing-point 3D depth while maintaining mathematically EXACT zero-parallax lock on z = 0.
-     */
-    fun computeForDioramaWindow(
-        physicalScreenWidthMeters: Double,
-        physicalScreenHeightMeters: Double,
-        eyePhysicalMeters: Vec3,
-        virtualWidthMeters: Double = DEFAULT_VIRTUAL_WIDTH_M,
-        nominalViewingDistanceMeters: Double = 0.45,
-        windowDepthRatio: Double = 1.85,
-        parallaxAngleGain: Double = 1.0,
-        parallaxAngleGainY: Double = parallaxAngleGain,
-        maxVirtualAngleDeg: Double = 62.0,
-        nearVirtual: Double = 0.05,
-        farVirtual: Double = 25.0
-    ): OffAxisCameraMatrices {
-        val aperture = createScreenAperture(
-            physicalWidthMeters = physicalScreenWidthMeters,
-            physicalHeightMeters = physicalScreenHeightMeters,
-            virtualWidthMeters = virtualWidthMeters
-        )
-        val ezPhys = eyePhysicalMeters.z.toDouble().coerceIn(0.20, 1.00)
-        val rawTanX = (eyePhysicalMeters.x.toDouble() / ezPhys) * parallaxAngleGain
-        val rawTanY = (eyePhysicalMeters.y.toDouble() / ezPhys) * parallaxAngleGainY
-
-        // Smooth tanh soft-saturation allows wide ergonomic peeking (up to maxVirtualAngleDeg)
-        // within a compact portrait front-camera FoV while preserving exact z = 0 lock!
-        val maxTan = tan(Math.toRadians(maxVirtualAngleDeg.coerceIn(30.0, 75.0)))
-        val tanX = maxTan * tanh(rawTanX / maxTan)
-        val tanY = maxTan * tanh(rawTanY / maxTan)
-
-        // Real physical lean-in / lean-back modulates virtual eye distance naturally around d0.
-        val depthRatio = (ezPhys / nominalViewingDistanceMeters).coerceIn(0.60, 1.65)
-        val ezWorld = virtualWidthMeters * windowDepthRatio * depthRatio
-        val exWorld = ezWorld * tanX
-        val eyWorld = ezWorld * tanY
-
-        return computeGeneral(
-            aperture = aperture,
-            eyeWorld = Vec3d(exWorld, eyWorld, ezWorld),
             nearRequested = nearVirtual,
             farRequested = farVirtual
         )

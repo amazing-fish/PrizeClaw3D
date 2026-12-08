@@ -88,20 +88,20 @@ struct PhysicsHealthMetrics {
 };
 
 struct CabinetDims {
-    static constexpr float WIDTH = 0.66f;       // Inner X: [-0.33, +0.33] (exterior shell [-0.36, +0.36])
-    static constexpr float DEPTH = 0.60f;       // Inner Z: [-0.85, -0.25] (front glass at -0.23)
-    static constexpr float MIN_Z = -0.85f;
-    static constexpr float MAX_Z = -0.25f;
-    static constexpr float FLOOR_Y = -0.16f;    // Raised play stage floor above bottom touch deck
-    static constexpr float TRAY_Y = -0.44f;     // Visible lower prize retrieval bin
-    static constexpr float RAIL_Y = 0.44f;      // Overhead gantry rail height
-    static constexpr float CEIL_Y = 0.50f;      // Inner showcase ceiling below roof marquee
-    static constexpr float CHUTE_MAX_X = -0.11f;
+    static constexpr float WIDTH = 0.68f;        // Inner X: [-0.34, +0.34] (exterior [-0.37, +0.37], W=0.74)
+    static constexpr float DEPTH = 0.68f;        // Inner Z: [-0.91, -0.23] (exterior [-0.94, -0.20], D=0.74)
+    static constexpr float MIN_Z = -0.91f;
+    static constexpr float MAX_Z = -0.23f;
+    static constexpr float FLOOR_Y = -0.06f;     // Waist-high playfield deck (0.82m above -0.88m studio floor)
+    static constexpr float TRAY_Y = -0.56f;      // Lower prize retrieval bin floor
+    static constexpr float RAIL_Y = 0.55f;       // Overhead gantry rail height (0.61m above FLOOR_Y)
+    static constexpr float CEIL_Y = 0.62f;       // Inner showcase ceiling below marquee lightbox
+    static constexpr float CHUTE_MAX_X = -0.10f; // Square 0.24m x 0.24m chute hole
     static constexpr float CHUTE_MIN_Z = -0.47f;
-    static constexpr float GANTRY_MIN_X = -0.23f;
-    static constexpr float GANTRY_MAX_X = 0.24f;
-    static constexpr float GANTRY_MIN_Z = -0.75f;
-    static constexpr float GANTRY_MAX_Z = -0.34f;
+    static constexpr float GANTRY_MIN_X = -0.24f;
+    static constexpr float GANTRY_MAX_X = 0.25f;
+    static constexpr float GANTRY_MIN_Z = -0.81f;
+    static constexpr float GANTRY_MAX_Z = -0.33f;
     static constexpr float HOME_X = -0.22f;
     static constexpr float HOME_Z = -0.35f;
 };

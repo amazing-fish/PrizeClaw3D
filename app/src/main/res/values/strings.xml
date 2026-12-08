@@ -8,8 +8,6 @@
     <string name="btn_touch_sim">Touch Sim</string>
     <string name="btn_cam_track">Cam Track</string>
     <string name="btn_drop_claw">DROP</string>
-    <string name="btn_optics_physical">Optics: Physical</string>
-    <string name="btn_optics_diorama">Optics: Diorama</string>
     <string name="btn_delegate_gpu">MP: GPU</string>
     <string name="btn_delegate_cpu">MP: CPU</string>
 </resources>

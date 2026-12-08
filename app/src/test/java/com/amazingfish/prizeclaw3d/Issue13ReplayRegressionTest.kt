@@ -1,7 +1,6 @@
 package com.amazingfish.prizeclaw3d
 
 import com.amazingfish.prizeclaw3d.math.KooimaProjection
-import com.amazingfish.prizeclaw3d.math.ProjectionMode
 import com.amazingfish.prizeclaw3d.math.Quat
 import com.amazingfish.prizeclaw3d.math.Vec3
 import com.amazingfish.prizeclaw3d.telemetry.QualityTelemetry
@@ -51,8 +50,7 @@ class Issue13ReplayRegressionTest {
         screenWidthMeters: Double,
         screenHeightMeters: Double
     ): Pair<Float, Float> {
-        val matrices = KooimaProjection.computeForMode(
-            mode = ProjectionMode.PHYSICAL_WINDOW,
+        val matrices = KooimaProjection.computePhysicalWindow(
             physicalScreenWidthMeters = screenWidthMeters,
             physicalScreenHeightMeters = screenHeightMeters,
             eyePhysicalMeters = eyeMeters
