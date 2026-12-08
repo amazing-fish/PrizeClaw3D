@@ -47,6 +47,11 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
   - **去抖静止判别 + 角度包络衰减调度（`HeadPoseFusion`）**：保留手持旋转 `0.03s` 快速建压与完整防抖，同时追踪连续静止时长 `deviceStillDurationSec`；当近期总转动角位移仅为握持微晃（`< 0.12..0.18 rad`）且持续静止超过 `0.08..0.16s` 时，将陀螺包络衰减常数从 `1.20s` 缩短至 `0.15s`，并区分静止/手持 `EDGE_HOLD` 退出恢复速度（`1.85 rad/s` / `0.25s` vs `0.32 rad/s` / `0.85s`）与卡尔曼方向反转泄动量（`22ms` 预测保护），消除摆头结束与反向跟手滞后
   - **近距 PnP 深度与射线同源（`EyePositionSolver`）**：分离最小有效深度门槛（`MIN_SANITY_DEPTH_METERS = 0.07f`）与最小钳位深度（`MIN_CLAMPED_DEPTH_METERS = 0.22f`），消除近距探头误入 `EDGE_HOLD` 及垂直偏移跳变
   - **4 轨迹离线回放基准（`TrackingReplayBenchmark` / `TraceCorpusRegressionTest`）**：冻结 `#13` Trace 1/2、`#23` v0.6.2、`#29` v0.7.0 实机轨迹为 4 轨迹回归基线（全量 70 项单测通过）
+- [x] **v0.7.2（`v0.7.2-projection-lock`：1:1 投影长度永久固化 + M2/M3 路线图拆解，Issues #32 / #34–#40）**
+  - **硬件指纹持久化 VIO 焦距倍率（`VioCalibrationStore` + `FrontCameraTracker`）**：按不可变相机指纹持久化已收敛 `kf` 与 `lagOffsetMs`，解决无出厂内参设备在静置冷启动时退回 `kf=1.00` 引发的 `1.27×–1.57×` 纵深拉长；HUD/trace 暴露 `vio_src` 状态微标（`[SAVED]` / `[LOCKED]` / `[LENS]` / `[TILT-2S]`）
+  - **温和手持倾角多帧滑动锚点（`VioCameraSelfCalibrator`）**：新增 `0.50s / 0.075 rad / cos>=0.88` 滑动锚点准入窗口，兼顾 `~16°/s` 轻缓倾角收敛与静止微抖零误触发
+  - **正方形屏幕 DPI 归一化 & 唯一机台契约 & 锚点同期重置（`DeviceCalibration` / `CabinetDimensions` / `TrackingTraceRecorder`）**：消除 `3.2%` OEM 非等比 DPI 垂直压缩畸变，冻结单一 `0.74×0.74×1.68 m` 几何源，并在 `|Δkf|>=0.04` 时重置 `UserFaceCalibrator`；新增 [`ProjectionLengthSolidificationTest`](app/src/test/java/com/amazingfish/prizeclaw3d/ProjectionLengthSolidificationTest.kt) 6 项回归测试（全量 76 项单测通过）
+  - **M2 (`v1.x`) & M3 (`v2.x`) 执行拆解**：见 [docs/ROADMAP_M2_M3.md](docs/ROADMAP_M2_M3.md) 及跟踪 Issue `#34`–`#40`
 
 ## 构建与验证
 
@@ -66,10 +71,10 @@ cmake --build build-headless --target prizeclaw_stress_test -j$(nproc)
 gradle testDebugUnitTest assembleDebug
 ```
 
-真机光学与物理验收手册见 [docs/OPTICAL_ACCEPTANCE_GUIDE.md](docs/OPTICAL_ACCEPTANCE_GUIDE.md) 与 [docs/TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md)。
+真机光学与物理验收手册见 [docs/OPTICAL_ACCEPTANCE_GUIDE.md](docs/OPTICAL_ACCEPTANCE_GUIDE.md)、[docs/TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md) 与 [docs/ROADMAP_M2_M3.md](docs/ROADMAP_M2_M3.md)。
 
 ## 安装与升级（固定签名）
 
-- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.0` / `v0.6.1` / `v0.6.2` / `v0.7.0` 升级到 `v0.7.1-eye-stable` 均可直接覆盖安装，无需卸载重装**。
+- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.0` / `v0.6.1` / `v0.6.2` / `v0.7.0` / `v0.7.1` 升级到 `v0.7.2-projection-lock` 均可直接覆盖安装，无需卸载重装**。
 - `v0.5.1` 及更早版本由 CI 临时密钥签名，从这些旧版本升级时需先卸载一次，之后不再需要。
 - 发布流水线从仓库 Secrets（`APK_SIGNING_KEYSTORE_B64` / `APK_SIGNING_STORE_PASSWORD` / `APK_SIGNING_KEY_ALIAS` / `APK_SIGNING_KEY_PASSWORD`）解码签名密钥，缺失时直接失败，并在发布前用 `apksigner` 校验证书指纹；本地构建未设置 `PRIZECLAW_KEYSTORE_*` 环境变量时仍使用本机默认 debug 密钥。
