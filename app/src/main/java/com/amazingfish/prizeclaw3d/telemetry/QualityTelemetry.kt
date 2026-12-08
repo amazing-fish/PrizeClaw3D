@@ -33,13 +33,16 @@ class QualityTelemetry(
             if (v.isFinite()) String.format(Locale.US, "%.${decimals}f", v) else "null"
 
         fun encodeFrame(s: FrameSample): String {
-            val sb = StringBuilder(256)
+            val sb = StringBuilder(320)
             sb.append("{\"type\":\"tel\",\"t\":").append(s.renderBootNanos)
             sb.append(",\"pt\":").append(s.presentBootNanos)
             sb.append(",\"dt\":").append(num(s.frameIntervalMs))
             sb.append(",\"vs\":").append(num(s.vsyncMs))
             sb.append(",\"jank\":").append(if (s.jank) 1 else 0)
             sb.append(",\"e2r\":").append(num(s.expToResultMs))
+            sb.append(",\"e2a\":").append(num(s.expToAnalyzeMs))
+            sb.append(",\"a2s\":").append(num(s.analyzeToSubmitMs))
+            sb.append(",\"s2r\":").append(num(s.submitToResultMs))
             sb.append(",\"r2s\":").append(num(s.resultToSampleMs))
             sb.append(",\"s2p\":").append(num(s.sampleToPresentMs))
             sb.append(",\"m2p\":").append(num(s.motionToPhotonMs))
@@ -57,11 +60,14 @@ class QualityTelemetry(
         }
 
         fun encodeSummary(q: Snapshot, o: OpticalTelemetry.Snapshot?): String {
-            val sb = StringBuilder(512)
+            val sb = StringBuilder(576)
             sb.append("{\"type\":\"summary\"")
             sb.append(",\"win_s\":").append(num(q.windowSeconds, 1))
             sb.append(",\"m2p_p50\":").append(num(q.m2pP50Ms)).append(",\"m2p_p95\":").append(num(q.m2pP95Ms))
             sb.append(",\"e2r_p50\":").append(num(q.e2rP50Ms)).append(",\"e2r_p95\":").append(num(q.e2rP95Ms))
+            sb.append(",\"e2a_p50\":").append(num(q.e2aP50Ms))
+            sb.append(",\"a2s_p50\":").append(num(q.a2sP50Ms))
+            sb.append(",\"s2r_p50\":").append(num(q.s2rP50Ms))
             sb.append(",\"r2s_p50\":").append(num(q.r2sP50Ms)).append(",\"r2s_p95\":").append(num(q.r2sP95Ms))
             sb.append(",\"s2p_p50\":").append(num(q.s2pP50Ms)).append(",\"s2p_p95\":").append(num(q.s2pP95Ms))
             sb.append(",\"lat_n\":").append(q.latencySamples)
@@ -109,7 +115,11 @@ class QualityTelemetry(
         val stateName: String,
         val thermal: String,
         /** Effective head-translation lookahead from the camera exposure (ms, Issue #7). */
-        val predictionHorizonMs: Float = Float.NaN
+        val predictionHorizonMs: Float = Float.NaN,
+        /** Camera sub-stages (Issue #15): exp->analyzeStart, analyzeStart->submit, submit->result. */
+        val expToAnalyzeMs: Float = Float.NaN,
+        val analyzeToSubmitMs: Float = Float.NaN,
+        val submitToResultMs: Float = Float.NaN
     )
 
     data class Snapshot(
@@ -134,7 +144,11 @@ class QualityTelemetry(
         val faceLossRatio: Float,
         val thermal: String,
         /** Median effective prediction horizon over fresh camera results (ms). */
-        val horizonP50Ms: Float = Float.NaN
+        val horizonP50Ms: Float = Float.NaN,
+        /** Median sub-stage camera latency breakdown across both face=0 and face=1 (ms, Issue #15). */
+        val e2aP50Ms: Float = Float.NaN,
+        val a2sP50Ms: Float = Float.NaN,
+        val s2rP50Ms: Float = Float.NaN
     )
 
     private val latencyCapacity = 512
@@ -142,6 +156,9 @@ class QualityTelemetry(
 
     private val m2pWin = TimedSampleWindow(latencyCapacity, windowNanos)
     private val e2rWin = TimedSampleWindow(latencyCapacity, windowNanos)
+    private val e2aWin = TimedSampleWindow(latencyCapacity, windowNanos)
+    private val a2sWin = TimedSampleWindow(latencyCapacity, windowNanos)
+    private val s2rWin = TimedSampleWindow(latencyCapacity, windowNanos)
     private val r2sWin = TimedSampleWindow(latencyCapacity, windowNanos)
     private val s2pWin = TimedSampleWindow(latencyCapacity, windowNanos)
     private val horizonWin = TimedSampleWindow(latencyCapacity, windowNanos)
@@ -153,6 +170,10 @@ class QualityTelemetry(
     private var latestExposureMidBootNanos = 0L
     private var latestResultBootNanos = 0L
     private var latestResultConsumed = true
+    private var latestStagesResultBootNanos = 0L
+    private var latestE2aMs = Float.NaN
+    private var latestA2sMs = Float.NaN
+    private var latestS2rMs = Float.NaN
 
     private var refreshHz = 60f
     private var thermal = "n/a"
@@ -162,9 +183,51 @@ class QualityTelemetry(
         thermal = name
     }
 
+    /**
+     * Records sub-stage camera timings across EVERY completed MediaPipe callback (both face=1
+     * and face=0) so HAL queue delay (`e2a`), copy/rotate work (`a2s`), and inference (`s2r`)
+     * can be attributed directly on device (Issue #15).
+     */
+    @Synchronized
+    fun onCameraPipelineStages(
+        exposureMidpointBootNanos: Long,
+        analyzeStartBootNanos: Long,
+        submitBootNanos: Long,
+        resultBootNanos: Long
+    ) {
+        if (exposureMidpointBootNanos <= 0L || resultBootNanos < exposureMidpointBootNanos) return
+        val e2a = if (analyzeStartBootNanos >= exposureMidpointBootNanos) {
+            ((analyzeStartBootNanos - exposureMidpointBootNanos) / 1e6).toFloat()
+        } else {
+            Float.NaN
+        }
+        val a2s = if (analyzeStartBootNanos > 0L && submitBootNanos >= analyzeStartBootNanos) {
+            ((submitBootNanos - analyzeStartBootNanos) / 1e6).toFloat()
+        } else {
+            Float.NaN
+        }
+        val s2r = if (submitBootNanos > 0L && resultBootNanos >= submitBootNanos) {
+            ((resultBootNanos - submitBootNanos) / 1e6).toFloat()
+        } else {
+            Float.NaN
+        }
+        if (e2a.isFinite()) e2aWin.add(resultBootNanos, e2a)
+        if (a2s.isFinite()) a2sWin.add(resultBootNanos, a2s)
+        if (s2r.isFinite()) s2rWin.add(resultBootNanos, s2r)
+        latestStagesResultBootNanos = resultBootNanos
+        latestE2aMs = e2a
+        latestA2sMs = a2s
+        latestS2rMs = s2r
+    }
+
     @Synchronized
     fun onCameraResult(exposureMidpointBootNanos: Long, resultBootNanos: Long) {
         if (exposureMidpointBootNanos <= 0L || resultBootNanos < exposureMidpointBootNanos) return
+        if (latestStagesResultBootNanos != resultBootNanos) {
+            latestE2aMs = Float.NaN
+            latestA2sMs = Float.NaN
+            latestS2rMs = Float.NaN
+        }
         latestExposureMidBootNanos = exposureMidpointBootNanos
         latestResultBootNanos = resultBootNanos
         latestResultConsumed = false
@@ -215,11 +278,17 @@ class QualityTelemetry(
         val s2p = if (hasPresent) ((presentBootNanos - renderBootNanos) / 1e6).toFloat() else Float.NaN
 
         var e2r = Float.NaN
+        var e2a = Float.NaN
+        var a2s = Float.NaN
+        var s2r = Float.NaN
         var r2s = Float.NaN
         var m2p = Float.NaN
         var fresh = false
         if (latestResultBootNanos > 0L && renderBootNanos >= latestResultBootNanos) {
             e2r = ((latestResultBootNanos - latestExposureMidBootNanos) / 1e6).toFloat()
+            e2a = latestE2aMs
+            a2s = latestA2sMs
+            s2r = latestS2rMs
             r2s = ((renderBootNanos - latestResultBootNanos) / 1e6).toFloat()
             if (hasPresent) m2p = ((presentBootNanos - latestExposureMidBootNanos) / 1e6).toFloat()
             if (!latestResultConsumed) {
@@ -259,7 +328,10 @@ class QualityTelemetry(
             tracking = tracking,
             stateName = stateName,
             thermal = thermal,
-            predictionHorizonMs = predictionHorizonMs
+            predictionHorizonMs = predictionHorizonMs,
+            expToAnalyzeMs = e2a,
+            analyzeToSubmitMs = a2s,
+            submitToResultMs = s2r
         )
     }
 
@@ -288,7 +360,10 @@ class QualityTelemetry(
             p99PassThresholdMs = FramePacing.p99PassThresholdMs(refreshHz),
             faceLossRatio = faceLoss.fraction(nowNanos),
             thermal = thermal,
-            horizonP50Ms = horizonWin.percentile(nowNanos, 0.50)
+            horizonP50Ms = horizonWin.percentile(nowNanos, 0.50),
+            e2aP50Ms = e2aWin.percentile(nowNanos, 0.50),
+            a2sP50Ms = a2sWin.percentile(nowNanos, 0.50),
+            s2rP50Ms = s2rWin.percentile(nowNanos, 0.50)
         )
     }
 }

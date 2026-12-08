@@ -205,6 +205,29 @@ object DeviceCalibrationMath {
     }
 
     /**
+     * Scales upright camera intrinsics proportionally to a downscaled/resized bitmap while keeping
+     * normalized principal point and field of view invariant.
+     */
+    fun scaleIntrinsics(
+        src: CameraIntrinsics,
+        newWidthPx: Int,
+        newHeightPx: Int
+    ): CameraIntrinsics {
+        require(newWidthPx > 0 && newHeightPx > 0) { "Target dimensions must be positive" }
+        if (src.imageWidthPx == newWidthPx && src.imageHeightPx == newHeightPx) return src
+        val sx = newWidthPx.toFloat() / src.imageWidthPx.coerceAtLeast(1).toFloat()
+        val sy = newHeightPx.toFloat() / src.imageHeightPx.coerceAtLeast(1).toFloat()
+        return src.copy(
+            fx = src.fx * sx,
+            fy = src.fy * sy,
+            cx = src.cx * sx,
+            cy = src.cy * sy,
+            imageWidthPx = newWidthPx,
+            imageHeightPx = newHeightPx
+        )
+    }
+
+    /**
      * Default physical offset of a portrait smartphone front camera relative to screen center.
      * Punch-hole / notch cameras sit near the top bezel (~46.5% of screen height above center).
      */

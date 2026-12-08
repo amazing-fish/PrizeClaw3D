@@ -80,4 +80,30 @@ class DeviceCalibrationTest {
         assertEquals(533.33f, intr.fx, 0.2f)
         assertEquals(533.33f, intr.fy, 0.2f)
     }
+
+    @Test
+    fun scaleIntrinsicsPreservesNormalizedPrincipalPointAndFov() {
+        val full = DeviceCalibrationMath.mapSensorIntrinsicsToAnalysisImage(
+            activeArrayWidth = 3264,
+            activeArrayHeight = 2448,
+            lensIntrinsic5 = floatArrayOf(2611.2f, 2611.2f, 1650f, 1200f, 0f),
+            focalLengthMm = 3.2f,
+            sensorWidthMm = 4.0f,
+            sensorHeightMm = 3.0f,
+            bufferWidthPx = 960,
+            bufferHeightPx = 720,
+            rotationDegrees = 270
+        )
+        // Downscaling 720x960 upright to 360x480 must keep cx/W, cy/H, fx/W, fy/H invariant.
+        val scaled = DeviceCalibrationMath.scaleIntrinsics(full, 360, 480)
+        assertEquals(360, scaled.imageWidthPx)
+        assertEquals(480, scaled.imageHeightPx)
+        assertEquals(full.fx * 0.5f, scaled.fx, 1e-4f)
+        assertEquals(full.fy * 0.5f, scaled.fy, 1e-4f)
+        assertEquals(full.cx / full.imageWidthPx, scaled.cx / scaled.imageWidthPx, 1e-5f)
+        assertEquals(full.cy / full.imageHeightPx, scaled.cy / scaled.imageHeightPx, 1e-5f)
+        assertEquals(full.fx / full.imageWidthPx, scaled.fx / scaled.imageWidthPx, 1e-5f)
+        assertEquals(full.fy / full.imageHeightPx, scaled.fy / scaled.imageHeightPx, 1e-5f)
+        assertEquals(full.calibratedFromLensIntrinsic, scaled.calibratedFromLensIntrinsic)
+    }
 }

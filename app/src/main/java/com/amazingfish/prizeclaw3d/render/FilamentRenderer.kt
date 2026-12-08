@@ -2,6 +2,7 @@ package com.amazingfish.prizeclaw3d.render
 
 import android.content.Context
 import android.os.SystemClock
+import android.os.Trace
 import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceView
@@ -226,59 +227,64 @@ class FilamentRenderer(
         choreographer.postFrameCallback(this)
 
         val sc = swapChain ?: return
-        val nowNanos = SystemClock.elapsedRealtimeNanos()
-        val dtSec = if (lastFrameNanos == 0L) {
-            1f / 60f
-        } else {
-            ((nowNanos - lastFrameNanos) * 1e-9).toFloat().coerceIn(1e-4f, 0.05f)
-        }
-        lastFrameNanos = nowNanos
+        Trace.beginSection("FilamentDoFrame")
+        try {
+            val nowNanos = SystemClock.elapsedRealtimeNanos()
+            val dtSec = if (lastFrameNanos == 0L) {
+                1f / 60f
+            } else {
+                ((nowNanos - lastFrameNanos) * 1e-9).toFloat().coerceIn(1e-4f, 0.05f)
+            }
+            lastFrameNanos = nowNanos
 
-        // 1. Step 120Hz Jolt Physics + render interpolation + Spring Bones + tactile haptics.
-        val snapBuf = physics.step(dtSec)
-        springSolver.stepFromSnapshot(snapBuf, dtSec)
-        clawScene.applyPhysicsSnapshot(snapBuf, springSolver)
-        haptics.processPhysicsEvents(physics.hapticBits(), physics.motorSpeedNorm())
+            // 1. Step 120Hz Jolt Physics + render interpolation + Spring Bones + tactile haptics.
+            val snapBuf = physics.step(dtSec)
+            springSolver.stepFromSnapshot(snapBuf, dtSec)
+            clawScene.applyPhysicsSnapshot(snapBuf, springSolver)
+            haptics.processPhysicsEvents(physics.hapticBits(), physics.motorSpeedNorm())
 
-        gameStatus = GameStatusSnapshot(
-            phase = physics.phase(),
-            totalAttempts = physics.totalAttempts(),
-            totalWins = physics.totalWins(),
-            lastWonPlushIndex = physics.lastWonPlushIndex()
-        )
+            gameStatus = GameStatusSnapshot(
+                phase = physics.phase(),
+                totalAttempts = physics.totalAttempts(),
+                totalWins = physics.totalWins(),
+                lastWonPlushIndex = physics.lastWonPlushIndex()
+            )
 
-        // 2. Sample the gyro-predicted physical 3D eye (meters, screen center). Head translation is
-        //    predicted to the estimated photon time (vsync + 2 periods, same model as telemetry's
-        //    present estimate) so camera + display pipeline lag is compensated (Issue #7).
-        if (refreshPollCountdown-- <= 0) {
-            refreshPollCountdown = 60
-            surfaceView.display?.refreshRate?.let { if (it >= 10f) cachedRefreshHz = it }
-        }
-        val vsyncNanos = FramePacing.vsyncPeriodNanos(cachedRefreshHz)
-        val photonLeadNanos = (frameTimeNanos + 2L * vsyncNanos - System.nanoTime()).coerceAtLeast(0L)
-        val fused = trackerController.sampleEyeForRender(nowNanos, photonLeadNanos)
+            // 2. Sample the gyro-predicted physical 3D eye (meters, screen center). Head translation is
+            //    predicted to the estimated photon time (vsync + 2 periods, same model as telemetry's
+            //    present estimate) so camera + display pipeline lag is compensated (Issue #7).
+            if (refreshPollCountdown-- <= 0) {
+                refreshPollCountdown = 60
+                surfaceView.display?.refreshRate?.let { if (it >= 10f) cachedRefreshHz = it }
+            }
+            val vsyncNanos = FramePacing.vsyncPeriodNanos(cachedRefreshHz)
+            val photonLeadNanos = (frameTimeNanos + 2L * vsyncNanos - System.nanoTime()).coerceAtLeast(0L)
+            val fused = trackerController.sampleEyeForRender(nowNanos, photonLeadNanos)
 
-        // 3. Compute exact Robert Kooima off-axis projection for the selected optical style.
-        // PHYSICAL_WINDOW (default): virtual eye = physical eye * aperture scale (orthoscopic, Issue #7).
-        // DIORAMA_LEGACY: v0.5.1 amplified diorama eye, kept for on-device A/B. Both lock z = 0 exactly.
-        val matrices = KooimaProjection.computeForMode(
-            mode = projectionMode,
-            physicalScreenWidthMeters = screenSpec.widthMeters,
-            physicalScreenHeightMeters = screenSpec.heightMeters,
-            eyePhysicalMeters = fused.eyeScreenMeters
-        )
+            // 3. Compute exact Robert Kooima off-axis projection for the selected optical style.
+            // PHYSICAL_WINDOW (default): virtual eye = physical eye * aperture scale (orthoscopic, Issue #7).
+            // DIORAMA_LEGACY: v0.5.1 amplified diorama eye, kept for on-device A/B. Both lock z = 0 exactly.
+            val matrices = KooimaProjection.computeForMode(
+                mode = projectionMode,
+                physicalScreenWidthMeters = screenSpec.widthMeters,
+                physicalScreenHeightMeters = screenSpec.heightMeters,
+                eyePhysicalMeters = fused.eyeScreenMeters
+            )
 
-        // 4. Apply exact asymmetric frustum + screen-aligned camera model matrix (NO LookAt!).
-        camera.setCustomProjection(matrices.projectionMatrix, matrices.near, matrices.far)
-        camera.setModelMatrix(matrices.cameraModelMatrix)
+            // 4. Apply exact asymmetric frustum + screen-aligned camera model matrix (NO LookAt!).
+            camera.setCustomProjection(matrices.projectionMatrix, matrices.near, matrices.far)
+            camera.setModelMatrix(matrices.cameraModelMatrix)
 
-        // 4b. Telemetry v2 (Issue #6): latency stages, screen-space probe jitter, frame pacing.
-        recordQualityTelemetry(frameTimeNanos, nowNanos, matrices, fused)
+            // 4b. Telemetry v2 (Issue #6): latency stages, screen-space probe jitter, frame pacing.
+            recordQualityTelemetry(frameTimeNanos, nowNanos, matrices, fused)
 
-        // 5. Render frame.
-        if (renderer.beginFrame(sc, frameTimeNanos)) {
-            renderer.render(view)
-            renderer.endFrame()
+            // 5. Render frame.
+            if (renderer.beginFrame(sc, frameTimeNanos)) {
+                renderer.render(view)
+                renderer.endFrame()
+            }
+        } finally {
+            Trace.endSection()
         }
     }
 
