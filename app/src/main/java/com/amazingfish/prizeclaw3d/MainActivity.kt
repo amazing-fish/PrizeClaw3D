@@ -1,5 +1,7 @@
 package com.amazingfish.prizeclaw3d
 
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
@@ -15,13 +17,16 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.amazingfish.prizeclaw3d.game.GameSessionController
+import com.amazingfish.prizeclaw3d.game.PlushCatalog
+import com.amazingfish.prizeclaw3d.game.SharedPreferencesCollectionStore
 import com.amazingfish.prizeclaw3d.math.Vec3
-import com.amazingfish.prizeclaw3d.physics.NativeClawPhysics
 import com.amazingfish.prizeclaw3d.render.FilamentRenderer
 import com.amazingfish.prizeclaw3d.tracking.EyeTrackingMode
 import com.amazingfish.prizeclaw3d.tracking.HeadTrackerController
@@ -34,7 +39,8 @@ import java.util.Locale
 /**
  * Full Vertical Slice Entry Activity:
  * Combines real Kooima off-axis head tracking, 120Hz Jolt Physics 3-prong claw mechanics,
- * 4 structurally distinct plush toys, Spring Bone elasticity, cozy Filament rendering,
+ * 6 structurally distinct plush toys, arcade coin/countdown/mid-descent-stop session loop,
+ * persistent prize collection, Spring Bone elasticity, cozy Filament rendering,
  * Android VibrationEffect haptics, and real-time optical/performance telemetry HUD.
  */
 class MainActivity : AppCompatActivity() {
@@ -55,6 +61,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var trackerController: HeadTrackerController
     private lateinit var filamentRenderer: FilamentRenderer
+    private lateinit var sessionController: GameSessionController
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hudVisible = true
@@ -65,19 +72,13 @@ class MainActivity : AppCompatActivity() {
     private var lastTraceStatus: String = ""
     private var lastTraceFile: File? = null
     private var hudTick = 0
+    private var lastSessionTickMs = 0L
     private var deviceSummary: String = ""
     private var lastScoreText: String = ""
     private var lastPhaseText: String = ""
     private var lastHudText: String = ""
-
-    private val plushDisplayNames = arrayOf(
-        "Mochi Cat",
-        "Lop Bunny",
-        "Chubby Bear",
-        "Pancake Whale",
-        "Shiba Loaf",
-        "Octo Star"
-    )
+    private var lastActionMode: GameSessionController.ActionButtonMode? = null
+    private var collectionDialog: AlertDialog? = null
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -124,6 +125,9 @@ class MainActivity : AppCompatActivity() {
             btnToggleSim = findViewById(R.id.btnToggleSim)
             btnToggleHud = findViewById(R.id.btnToggleHud)
 
+            sessionController = GameSessionController(SharedPreferencesCollectionStore(this))
+            lastSessionTickMs = SystemClock.uptimeMillis()
+
             trackerController = HeadTrackerController(this)
             filamentRenderer = FilamentRenderer(
                 context = this,
@@ -138,12 +142,32 @@ class MainActivity : AppCompatActivity() {
             filamentRenderer.init()
             initialized = true
 
+            scoreBadge.setOnClickListener {
+                showPrizeCollectionDialog()
+            }
+
             joystick.onMoveListener = { mx, mz ->
-                filamentRenderer.setJoystickInput(mx, mz)
+                if (sessionController.onJoystickInput(mx, mz)) {
+                    filamentRenderer.setJoystickInput(mx, mz)
+                } else {
+                    filamentRenderer.setJoystickInput(0f, 0f)
+                }
+                renderSessionUi(sessionController.snapshot())
             }
 
             btnDropClaw.setOnClickListener {
-                filamentRenderer.triggerDrop()
+                when (sessionController.onPrimaryActionPressed()) {
+                    GameSessionController.PhysicsCommand.TRIGGER_DROP -> {
+                        filamentRenderer.setJoystickInput(0f, 0f)
+                        filamentRenderer.triggerDrop()
+                    }
+                    GameSessionController.PhysicsCommand.TRIGGER_STOP_DESCENT -> {
+                        val accepted = filamentRenderer.triggerStopDescent()
+                        sessionController.onStopDescentResult(accepted)
+                    }
+                    GameSessionController.PhysicsCommand.NONE -> Unit
+                }
+                renderSessionUi(sessionController.snapshot())
             }
 
             btnResetJitter.setOnClickListener {
@@ -306,6 +330,10 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         if (!initialized) return
         hideSystemBars()
+        lastSessionTickMs = SystemClock.uptimeMillis()
+        if (collectionDialog?.isShowing != true) {
+            sessionController.onResume()
+        }
         filamentRenderer.resume()
         trackerController.start(this, filamentRenderer.screenSpec, cameraPermissionGranted)
         mainHandler.post(hudRefreshRunnable)
@@ -314,6 +342,8 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         if (!initialized) return
+        sessionController.onPause()
+        filamentRenderer.setJoystickInput(0f, 0f)
         mainHandler.removeCallbacks(hudRefreshRunnable)
         trackerController.stop()
         filamentRenderer.pause()
@@ -321,6 +351,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        collectionDialog?.dismiss()
+        collectionDialog = null
         if (initialized) {
             filamentRenderer.destroy()
         }
@@ -349,30 +381,117 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateHudAndGameUi() {
-        val gs = filamentRenderer.gameStatus
-        val newScore = String.format(Locale.US, "WINS %d / %d", gs.totalWins, gs.totalAttempts)
+    private fun showPrizeCollectionDialog() {
+        collectionDialog?.dismiss()
+        sessionController.onPause()
+
+        val col = sessionController.currentCollection()
+        val playfieldMask = filamentRenderer.gameStatus.playfieldPlushMask
+        val lines = StringBuilder()
+        lines.append(
+            String.format(
+                Locale.US,
+                "Credits: %d  |  Wins: %d / %d  |  Streak: %d (Best %d)\n\n",
+                col.credits,
+                col.totalWins,
+                col.totalAttempts,
+                col.currentStreak,
+                col.bestStreak
+            )
+        )
+        for (spec in PlushCatalog.all) {
+            val count = col.countFor(spec.id)
+            val statusMark = if (count > 0) "★ x$count" else "○ Locked"
+            val locTag = if ((playfieldMask and (1 shl spec.index)) != 0) "On Stage" else "In Tray"
+            lines.append(
+                String.format(
+                    Locale.US,
+                    "%s  %s (%s)\n    %s · %s\n",
+                    statusMark.padEnd(8),
+                    spec.displayName,
+                    spec.difficultyTag,
+                    spec.subtitle,
+                    locTag
+                )
+            )
+        }
+
+        collectionDialog = AlertDialog.Builder(this)
+            .setTitle("Prize Collection (${col.distinctCaughtCount}/${PlushCatalog.count})")
+            .setMessage(lines.toString().trimEnd())
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Restock Tray") { _, _ ->
+                val count = filamentRenderer.restockWonPlushies()
+                val msg = if (count > 0) "Restocked $count plushies to playfield" else "Playfield is already full"
+                android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("+5 Coins") { _, _ ->
+                renderSessionUi(sessionController.grantFreeRefill())
+            }
+            .setOnDismissListener {
+                collectionDialog = null
+                lastSessionTickMs = SystemClock.uptimeMillis()
+                if (!isDestroyed && !isFinishing) {
+                    sessionController.onResume()
+                    hideSystemBars()
+                }
+            }
+            .show()
+    }
+
+    private fun renderSessionUi(snap: GameSessionController.SessionUiSnapshot) {
+        val streakSuffix = if (snap.currentStreak > 0) " · x${snap.currentStreak}" else ""
+        val newScore = String.format(
+            Locale.US,
+            "COINS %d · PRIZES %d/%d%s",
+            snap.credits,
+            snap.distinctCaught,
+            snap.totalCatalog,
+            streakSuffix
+        )
         if (newScore != lastScoreText) {
             lastScoreText = newScore
             scoreBadge.text = newScore
         }
 
-        val isReady = gs.phase == NativeClawPhysics.GamePhase.IDLE_OBSERVE ||
-            gs.phase == NativeClawPhysics.GamePhase.MOVING_GANTRY
-        if (btnDropClaw.isEnabled != isReady) {
-            btnDropClaw.isEnabled = isReady
-            btnDropClaw.alpha = if (isReady) 1.0f else 0.55f
+        if (snap.statusBanner != lastPhaseText) {
+            lastPhaseText = snap.statusBanner
+            phaseLabel.text = snap.statusBanner
         }
 
-        val newPhase = if (gs.phase == NativeClawPhysics.GamePhase.RESULT_COOLDOWN && gs.lastWonPlushIndex in plushDisplayNames.indices) {
-            "GOT ${plushDisplayNames[gs.lastWonPlushIndex].uppercase(Locale.US)}!"
-        } else {
-            gs.phase.label
+        if (snap.actionMode != lastActionMode) {
+            lastActionMode = snap.actionMode
+            val (labelRes, tintHex, enabled) = when (snap.actionMode) {
+                GameSessionController.ActionButtonMode.INSERT_COIN -> Triple(R.string.btn_insert_coin, "#E28473", true)
+                GameSessionController.ActionButtonMode.REFILL_COINS -> Triple(R.string.btn_refill_coins, "#D49A42", true)
+                GameSessionController.ActionButtonMode.DROP -> Triple(R.string.btn_drop_claw, "#E06B58", true)
+                GameSessionController.ActionButtonMode.STOP_DESCENT -> Triple(R.string.btn_stop_descent, "#E5952F", true)
+                GameSessionController.ActionButtonMode.BUSY -> Triple(R.string.btn_busy_wait, "#8F7B72", false)
+            }
+            btnDropClaw.setText(labelRes)
+            btnDropClaw.backgroundTintList = ColorStateList.valueOf(Color.parseColor(tintHex))
+            btnDropClaw.isEnabled = enabled
+            btnDropClaw.alpha = if (enabled) 1.0f else 0.55f
         }
-        if (newPhase != lastPhaseText) {
-            lastPhaseText = newPhase
-            phaseLabel.text = newPhase
+    }
+
+    private fun updateHudAndGameUi() {
+        val nowMs = SystemClock.uptimeMillis()
+        val dtSec = ((nowMs - lastSessionTickMs).coerceAtLeast(0L)) * 0.001f
+        lastSessionTickMs = nowMs
+
+        val gs = filamentRenderer.gameStatus
+        val newlyWonMask = filamentRenderer.drainNewlyWonPlushMask()
+        val autoCmd = sessionController.onPhysicsTick(
+            dtSeconds = dtSec,
+            physicsPhase = gs.phase,
+            newlyWonPlushMask = newlyWonMask
+        )
+        if (autoCmd == GameSessionController.PhysicsCommand.TRIGGER_DROP) {
+            filamentRenderer.setJoystickInput(0f, 0f)
+            filamentRenderer.triggerDrop()
         }
+        renderSessionUi(sessionController.snapshot())
 
         val nowNanos = SystemClock.elapsedRealtimeNanos()
         if (trackerController.traceRecorder.isRecording()) {

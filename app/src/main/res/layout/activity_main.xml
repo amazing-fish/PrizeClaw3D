@@ -59,10 +59,12 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="#CC2B2420"
+            android:clickable="true"
+            android:focusable="true"
             android:fontFamily="monospace"
             android:paddingHorizontal="10dp"
             android:paddingVertical="5dp"
-            android:text="WINS 0 / 0"
+            android:text="COINS 5 · PRIZES 0/6"
             android:textColor="#F6DFB7"
             android:textSize="11sp"
             android:textStyle="bold" />
