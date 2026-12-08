@@ -38,6 +38,8 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
   - **原子离群门控与零过冲 C1 阻尼（Issue #14，PR #17）**：`HeadPoseFusion` 按 `arrivalAgeSec` 判定流状态延迟、先门控后更新且剔除帧零副作用、`monotonicSmoothDamp3D` 消除急停反向回弹过冲，并将稳态视觉速率随流健康度衰减
   - **Camera2 管线瘦身与分段遥测（Issue #15，PR #18）**：优选接近 `640×480` 横屏分析流并限制正立推理长边 `<= 480 px`，新增 `Cam`（`e2a / a2s / s2r`）原子分段遥测与 `MP: GPU/CPU` 运行时切换按钮
   - **在线 VIO 自标定、裁剪内参与 Choreographer 去重（Issue #16，PR #19）**：支持 `SCALER_CROP_REGION` / `CONTROL_ZOOM_RATIO` / 非正方形物理像素归一化、跨设备 `VioCameraSelfCalibrator` `(kfx, kfy, lagOffsetMs)` 自标定、`EDGE_HOLD` 广角球面半径保护、`Choreographer.doFrame` 时间戳去重与 HUD 文本缓存
+- [x] **v0.6.2（`v0.6.2-choreo-hotfix`：Issue #21 LTPO 渲染循环保活热修复）**
+  - **永不断链的 Choreographer 渲染循环与单调时间戳保护（Issue #21）**：修复 `v0.6.1` 中提前 `return` 未重投递 `postFrameCallback` 导致 SGT-AL10 LTPO 切帧时物理/追踪/Touch Sim 整环停摆的问题；引入 [`ChoreographerFrameGate`](app/src/main/java/com/amazingfish/prizeclaw3d/telemetry/QualityMath.kt) 区分 `< 2 ms` 重复派发与刷新率切换、保障 `renderer.beginFrame` 严格单调并增加 500ms UI 看门狗自愈
 
 ## 构建与验证
 
@@ -61,6 +63,6 @@ gradle testDebugUnitTest assembleDebug
 
 ## 安装与升级（固定签名）
 
-- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.0-photo-window` 升级到 `v0.6.1-vio-rootfix` 可直接覆盖安装，无需卸载重装**。
+- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.0-photo-window` 或 `v0.6.1-vio-rootfix` 升级到 `v0.6.2-choreo-hotfix` 均可直接覆盖安装，无需卸载重装**。
 - `v0.5.1` 及更早版本由 CI 临时密钥签名，从这些旧版本升级时需先卸载一次，之后不再需要。
 - 发布流水线从仓库 Secrets（`APK_SIGNING_KEYSTORE_B64` / `APK_SIGNING_STORE_PASSWORD` / `APK_SIGNING_KEY_ALIAS` / `APK_SIGNING_KEY_PASSWORD`）解码签名密钥，缺失时直接失败，并在发布前用 `apksigner` 校验证书指纹；本地构建未设置 `PRIZECLAW_KEYSTORE_*` 环境变量时仍使用本机默认 debug 密钥。

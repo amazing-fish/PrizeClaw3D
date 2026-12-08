@@ -230,6 +230,48 @@ object FramePacing {
 }
 
 /**
+ * Deduplicates same-timestamp burst Choreographer dispatches without ever killing the render loop
+ * or dropping LTPO refresh-rate switch frames (Issue #21). Also guarantees monotonic timestamps
+ * for Filament's `renderer.beginFrame` across display mode changes.
+ */
+class ChoreographerFrameGate(
+    private val minDuplicateGapNanos: Long = 2_000_000L
+) {
+    private var lastChoreographerNanos: Long = Long.MIN_VALUE
+    private var lastWallBootNanos: Long = 0L
+    private var lastBeginFrameNanos: Long = Long.MIN_VALUE
+
+    fun reset() {
+        lastChoreographerNanos = Long.MIN_VALUE
+        lastWallBootNanos = 0L
+        lastBeginFrameNanos = Long.MIN_VALUE
+    }
+
+    fun shouldRender(frameTimeNanos: Long, nowBootNanos: Long): Boolean {
+        if (lastChoreographerNanos != Long.MIN_VALUE &&
+            frameTimeNanos == lastChoreographerNanos &&
+            nowBootNanos >= lastWallBootNanos &&
+            (nowBootNanos - lastWallBootNanos) < minDuplicateGapNanos
+        ) {
+            return false
+        }
+        lastChoreographerNanos = frameTimeNanos
+        lastWallBootNanos = nowBootNanos
+        return true
+    }
+
+    fun monotonicBeginFrameNanos(frameTimeNanos: Long): Long {
+        val safe = if (lastBeginFrameNanos != Long.MIN_VALUE && frameTimeNanos <= lastBeginFrameNanos) {
+            lastBeginFrameNanos + 1L
+        } else {
+            frameTimeNanos
+        }
+        lastBeginFrameNanos = safe
+        return safe
+    }
+}
+
+/**
  * Converts `CLOCK_MONOTONIC` (`System.nanoTime`, Choreographer `frameTimeNanos`) timestamps into
  * `CLOCK_BOOTTIME` (`SystemClock.elapsedRealtimeNanos`, the tracker's timeline).
  *

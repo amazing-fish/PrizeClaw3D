@@ -2,6 +2,7 @@ package com.amazingfish.prizeclaw3d
 
 import com.amazingfish.prizeclaw3d.math.KooimaProjection
 import com.amazingfish.prizeclaw3d.math.Vec3
+import com.amazingfish.prizeclaw3d.telemetry.ChoreographerFrameGate
 import com.amazingfish.prizeclaw3d.telemetry.EmaHighPassJitter
 import com.amazingfish.prizeclaw3d.telemetry.FramePacing
 import com.amazingfish.prizeclaw3d.telemetry.JsonText
@@ -202,5 +203,34 @@ class QualityTelemetryTest {
         assertTrue(summaryJson.contains("\"e2a_p50\":40.00"))
         assertTrue(summaryJson.contains("\"a2s_p50\":5.00"))
         assertTrue(summaryJson.contains("\"s2r_p50\":30.00"))
+    }
+
+    @Test
+    fun choreographerFrameGateSkipsImmediateDuplicateButNeverDropsLtpoNonMonotonicFrames() {
+        val gate = ChoreographerFrameGate(minDuplicateGapNanos = 2_000_000L)
+
+        // 1. Normal first frame renders with exact beginFrame timestamp.
+        assertTrue(gate.shouldRender(100 * ms, 1_000 * ms))
+        assertEquals(100 * ms, gate.monotonicBeginFrameNanos(100 * ms))
+
+        // 2. Immediate duplicate (< 2 ms wall delta, identical frameTimeNanos) is suppressed.
+        assertFalse(gate.shouldRender(100 * ms, 1_000 * ms + 500_000L))
+
+        // 3. Equal frameTimeNanos >= 2 ms later renders (never starves loop) with +1 ns monotonic timestamp.
+        assertTrue(gate.shouldRender(100 * ms, 1_003 * ms))
+        assertEquals(100 * ms + 1L, gate.monotonicBeginFrameNanos(100 * ms))
+
+        // 4. Backward LTPO timestamp renders with strictly increasing beginFrame timestamp (+1 ns).
+        assertTrue(gate.shouldRender(95 * ms, 1_015 * ms))
+        assertEquals(100 * ms + 2L, gate.monotonicBeginFrameNanos(95 * ms))
+
+        // 5. Subsequent forward timestamp renders cleanly with exact timestamp.
+        assertTrue(gate.shouldRender(120 * ms, 1_040 * ms))
+        assertEquals(120 * ms, gate.monotonicBeginFrameNanos(120 * ms))
+
+        // 6. reset() clears all tracking state so smaller timestamps are accepted fresh.
+        gate.reset()
+        assertTrue(gate.shouldRender(10 * ms, 2_000 * ms))
+        assertEquals(10 * ms, gate.monotonicBeginFrameNanos(10 * ms))
     }
 }

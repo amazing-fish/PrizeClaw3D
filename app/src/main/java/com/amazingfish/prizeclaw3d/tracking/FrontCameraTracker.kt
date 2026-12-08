@@ -618,7 +618,7 @@ class FrontCameraTracker(
                         ?: Vec3.ZERO
                     rec.updateMetaIfMissing(
                         TrackingTraceCodec.TraceMeta(
-                            version = "0.6.1-vio-rootfix",
+                            version = "0.6.2-choreo-hotfix",
                             screenWidthMeters = spec?.widthMeters ?: 0.068,
                             screenHeightMeters = spec?.heightMeters ?: 0.150,
                             intrinsics = intrinsics,
