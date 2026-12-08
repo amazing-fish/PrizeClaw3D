@@ -27,6 +27,14 @@ set(CROSS_PLATFORM_DETERMINISTIC ON CACHE BOOL "" FORCE)
 set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
 set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
 set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+if(BUILD_HEADLESS_TEST)
+    # Pin portable SSE4.2 deterministic SIMD across Linux CI/devbox CPUs (avoid host AVX/FMA drift).
+    set(USE_AVX OFF CACHE BOOL "" FORCE)
+    set(USE_AVX2 OFF CACHE BOOL "" FORCE)
+    set(USE_AVX512 OFF CACHE BOOL "" FORCE)
+    set(USE_F16C OFF CACHE BOOL "" FORCE)
+    set(USE_FMADD OFF CACHE BOOL "" FORCE)
+endif()
 
 add_subdirectory("${JOLT_ROOT}/Build" "${CMAKE_BINARY_DIR}/jolt_build" EXCLUDE_FROM_ALL)
 
@@ -36,6 +44,9 @@ add_library(claw_world STATIC
 )
 target_include_directories(claw_world PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(claw_world PUBLIC Jolt)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(claw_world PRIVATE -ffp-contract=off)
+endif()
 
 if(ANDROID)
     find_library(log-lib log)
@@ -50,4 +61,7 @@ if(BUILD_HEADLESS_TEST)
         StressTestMain.cpp
     )
     target_link_libraries(prizeclaw_stress_test PRIVATE claw_world)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(prizeclaw_stress_test PRIVATE -ffp-contract=off)
+    endif()
 endif()

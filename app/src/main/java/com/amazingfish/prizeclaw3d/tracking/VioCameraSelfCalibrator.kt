@@ -44,18 +44,27 @@ class VioCameraSelfCalibrator {
         private const val MAX_YAW_STEP_DEG = 12.0f
         private const val MIN_ADMIT_ANGLE_RAD = 0.025f
         private const val MIN_ANCHOR_ANGLE_RAD = 0.075f
-        private const val MIN_ANCHOR_COS_ALIGN = 0.88f
+        private const val MIN_SINGLE_COS_ALIGN = 0.92f
+        private const val MIN_ANCHOR_COS_ALIGN = 0.94f
+        private const val MAX_REL_IPD_SPAN_DELTA = 0.12f
         private const val ANCHOR_MIN_VIS_GYRO_RATIO = 0.55f
         private const val ANCHOR_MAX_VIS_GYRO_RATIO = 1.85f
         private const val MIN_EXCITED_RAY_RAD = 0.025f
-        private const val ADMIT_MIN_VIS_GYRO_RATIO = 0.45f
-        private const val ADMIT_MAX_VIS_GYRO_RATIO = 2.05f
+        private const val ADMIT_MIN_VIS_GYRO_RATIO = 0.50f
+        private const val ADMIT_MAX_VIS_GYRO_RATIO = 1.95f
         private const val MIN_RATIO = 0.65f
         private const val MAX_RATIO = 1.65f
         private const val K_MIN = 0.75f
         private const val K_MAX = 1.55f
         private const val HUBER_RAD = 0.08f
         private const val MIN_GYRO_COVERAGE = 0.85f
+        private const val MAX_INIT_REL_MAD = 0.10f
+        private const val MAX_INIT_MEAN_REL_ERR = 0.14
+        private const val LOCK_MIN_PAIRS = 18
+        private const val LOCK_MIN_AXIS_SAMPLES = 6
+        private const val MAX_LOCK_REL_MAD = 0.055f
+        private const val MAX_LOCK_MEAN_REL_ERR = 0.075
+        private const val MAX_TWO_AXIS_ASYMMETRY = 0.10f
     }
 
     data class Snapshot(
@@ -70,6 +79,7 @@ class VioCameraSelfCalibrator {
         val expBootNanos: Long,
         val rxNom: Float,
         val ryNom: Float,
+        val ipdSpanNom: Float,
         val pitchDeg: Float,
         val yawDeg: Float,
         val calibratedFromLensIntrinsic: Boolean
@@ -83,6 +93,17 @@ class VioCameraSelfCalibrator {
         val shiftInvQuats: Array<Quat>
     )
 
+    private data class ShiftSolveResult(
+        val kf: Float,
+        val score: Double,
+        val meanRelErr: Double,
+        val relMad: Float,
+        val nX: Int,
+        val nY: Int,
+        val medX: Float,
+        val medY: Float
+    )
+
     private var prevFrame: PrevFrame? = null
     private var anchorFrame: PrevFrame? = null
     private val pairs = ArrayDeque<MotionPair>(MAX_PAIRS)
@@ -91,6 +112,8 @@ class VioCameraSelfCalibrator {
     private var currentLagOffsetMs = 0.0f
     private var currentCalibratedLens = false
     private var currentSource: CalibrationSource = CalibrationSource.NOMINAL
+    private var hasPersistedPrior = false
+    private var sessionLocked = false
 
     @Synchronized
     fun snapshot(): Snapshot = Snapshot(
@@ -116,6 +139,8 @@ class VioCameraSelfCalibrator {
         currentLagOffsetMs = 0.0f
         currentCalibratedLens = false
         currentSource = CalibrationSource.NOMINAL
+        hasPersistedPrior = false
+        sessionLocked = false
     }
 
     @Synchronized
@@ -144,8 +169,11 @@ class VioCameraSelfCalibrator {
         }
         if (fromPersistedStore) {
             currentSource = CalibrationSource.PERSISTED
+            hasPersistedPrior = true
+            sessionLocked = true
         } else if (currentKf != 1.0f && currentSource == CalibrationSource.NOMINAL) {
             currentSource = CalibrationSource.CONVERGED
+            sessionLocked = true
         }
     }
 
@@ -176,20 +204,21 @@ class VioCameraSelfCalibrator {
     ) {
         if (nominalIntrinsics.fx <= 10f || nominalIntrinsics.fy <= 10f) return
         val xSign = if (imageHorizontallyMirrored) 1f else -1f
-        val midU = 0.5f * (rawObs.leftIris.u + rawObs.rightIris.u)
-        val midV = 0.5f * (rawObs.leftIris.v + rawObs.rightIris.v)
-        val rxNom = xSign * ((midU * nominalIntrinsics.imageWidthPx - nominalIntrinsics.cx) / nominalIntrinsics.fx)
-        val ryNom = -((midV * nominalIntrinsics.imageHeightPx - nominalIntrinsics.cy) / nominalIntrinsics.fy)
-        if (!rxNom.isFinite() || !ryNom.isFinite()) return
+        val rxL = xSign * ((rawObs.leftIris.u * nominalIntrinsics.imageWidthPx - nominalIntrinsics.cx) / nominalIntrinsics.fx)
+        val ryL = -((rawObs.leftIris.v * nominalIntrinsics.imageHeightPx - nominalIntrinsics.cy) / nominalIntrinsics.fy)
+        val rxR = xSign * ((rawObs.rightIris.u * nominalIntrinsics.imageWidthPx - nominalIntrinsics.cx) / nominalIntrinsics.fx)
+        val ryR = -((rawObs.rightIris.v * nominalIntrinsics.imageHeightPx - nominalIntrinsics.cy) / nominalIntrinsics.fy)
+        val rxNom = 0.5f * (rxL + rxR)
+        val ryNom = 0.5f * (ryL + ryR)
+        val ipdSpanNom = hypot((rxR - rxL).toDouble(), (ryR - ryL).toDouble()).toFloat()
+        if (!rxNom.isFinite() || !ryNom.isFinite() || !ipdSpanNom.isFinite()) return
 
         var effPitch = pitchDeg
         var effYaw = yawDeg
         if (!effPitch.isFinite() || !effYaw.isFinite()) {
-            val rayLx = xSign * ((rawObs.leftIris.u * nominalIntrinsics.imageWidthPx - nominalIntrinsics.cx) / nominalIntrinsics.fx)
-            val rayRx = xSign * ((rawObs.rightIris.u * nominalIntrinsics.imageWidthPx - nominalIntrinsics.cx) / nominalIntrinsics.fx)
             val basis = FaceBasisInScreen.extract(
                 faceTransformColumnMajor4x4 = rawObs.faceTransformColumnMajor4x4,
-                obsDeltaRayX = rayRx - rayLx,
+                obsDeltaRayX = rxR - rxL,
                 imageHorizontallyMirrored = imageHorizontallyMirrored,
                 calibrator = null
             )
@@ -202,6 +231,7 @@ class VioCameraSelfCalibrator {
             expBootNanos = expBootNanos,
             rxNom = rxNom,
             ryNom = ryNom,
+            ipdSpanNom = ipdSpanNom,
             pitchDeg = effPitch,
             yawDeg = effYaw,
             calibratedFromLensIntrinsic = nominalIntrinsics.calibratedFromLensIntrinsic
@@ -224,7 +254,7 @@ class VioCameraSelfCalibrator {
                 rawGyroBuffer = rawGyroBuffer,
                 maxDtSec = MAX_DT_SEC,
                 minAngleRad = MIN_ADMIT_ANGLE_RAD,
-                minCosAlign = 0f,
+                minCosAlign = MIN_SINGLE_COS_ALIGN,
                 minVisGyroRatio = ADMIT_MIN_VIS_GYRO_RATIO,
                 maxVisGyroRatio = ADMIT_MAX_VIS_GYRO_RATIO
             )
@@ -283,19 +313,30 @@ class VioCameraSelfCalibrator {
         if (abs(to.pitchDeg - from.pitchDeg) >= MAX_PITCH_STEP_DEG) return null
         if (abs(to.yawDeg - from.yawDeg) >= MAX_YAW_STEP_DEG) return null
 
+        // Pure phone rotation preserves head-to-camera distance (IPD span stays nearly constant).
+        // Reject pairs where the user leaned forward/backward while tilting.
+        if (from.ipdSpanNom > 1e-3f && to.ipdSpanNom > 1e-3f) {
+            val relIpdDelta = abs(to.ipdSpanNom - from.ipdSpanNom) / from.ipdSpanNom
+            if (relIpdDelta > MAX_REL_IPD_SPAN_DELTA) return null
+        }
+
         // Require sufficient gyro buffer coverage across EVERY candidate shift so boundary
-        // truncation never biases lagOffsetMs selection, and check gyro-ray consistency so
-        // head-translation sweeps with hand micro-tremor are rejected cleanly.
+        // truncation never biases lagOffsetMs selection, and check gyro-ray alignment so
+        // combined head+phone peeking or hand micro-tremor are rejected cleanly.
         val drxNom = to.rxNom - from.rxNom
         val dryNom = to.ryNom - from.ryNom
         val visNorm = hypot(drxNom.toDouble(), dryNom.toDouble()).toFloat()
         if (visNorm < 1e-4f) return null
 
+        val kfPrior = currentKf.coerceIn(K_MIN, K_MAX)
+        val rxPrior = from.rxNom / kfPrior
+        val ryPrior = from.ryNom / kfPrior
+        val startVec = Vec3(rxPrior, ryPrior, 1.0f)
+
         var maxAngleRad = 0f
         var maxShiftGyroRayNorm = 0f
         var anyShiftAligned = false
         var bestShiftCos = -1f
-        val startVec = Vec3(from.rxNom, from.ryNom, 1.0f)
         val shiftInvQuats = Array(SHIFTS_MS.size) { si ->
             val shiftNs = SHIFTS_MS[si] * 1_000_000L
             val fromNs = from.expBootNanos + shiftNs
@@ -309,8 +350,8 @@ class VioCameraSelfCalibrator {
             val qConj = res.deltaQuat.conjugate()
             val vRot = qConj.rotate(startVec)
             if (vRot.z > 0.1f) {
-                val drxG = vRot.x / vRot.z - from.rxNom
-                val dryG = vRot.y / vRot.z - from.ryNom
+                val drxG = vRot.x / vRot.z - rxPrior
+                val dryG = vRot.y / vRot.z - ryPrior
                 val dot = drxNom * drxG + dryNom * dryG
                 if (dot > 0f) {
                     anyShiftAligned = true
@@ -343,12 +384,20 @@ class VioCameraSelfCalibrator {
         )
     }
 
-    private fun solveForShift(shiftIdx: Int): Pair<Float, Double> {
-        var kf = 1.0f
+    private fun solveForShift(shiftIdx: Int): ShiftSolveResult {
+        var kf = currentKf.coerceIn(K_MIN, K_MAX)
         val ratios = FloatArray(pairs.size * 2)
+        val ratiosX = FloatArray(pairs.size)
+        val ratiosY = FloatArray(pairs.size)
+        var nTotal = 0
+        var nX = 0
+        var nY = 0
 
-        for (iter in 0 until 2) {
-            var n = 0
+        // 4 nonlinear fixed-point iterations converge (1 + (rx0/kf)^2) to < 1e-4 even at ±45° oblique angles.
+        for (iter in 0 until 4) {
+            nTotal = 0
+            nX = 0
+            nY = 0
             for (p in pairs) {
                 val qc = p.shiftInvQuats[shiftIdx]
                 val rxStart = p.rx0 / kf
@@ -360,22 +409,37 @@ class VioCameraSelfCalibrator {
                 if (abs(drxG) >= MIN_EXCITED_RAY_RAD && p.drxNom * drxG > 0f) {
                     val ratio = p.drxNom / drxG
                     if (ratio in MIN_RATIO..MAX_RATIO) {
-                        ratios[n++] = ratio
+                        ratios[nTotal++] = ratio
+                        ratiosX[nX++] = ratio
                     }
                 }
                 if (abs(dryG) >= MIN_EXCITED_RAY_RAD && p.dryNom * dryG > 0f) {
                     val ratio = p.dryNom / dryG
                     if (ratio in MIN_RATIO..MAX_RATIO) {
-                        ratios[n++] = ratio
+                        ratios[nTotal++] = ratio
+                        ratiosY[nY++] = ratio
                     }
                 }
             }
-            if (n >= 4) {
-                kf = median(ratios, n).coerceIn(K_MIN, K_MAX)
+            if (nTotal >= 4) {
+                kf = median(ratios, nTotal).coerceIn(K_MIN, K_MAX)
             }
         }
 
+        val relMad = if (nTotal >= 4) {
+            val devs = FloatArray(nTotal)
+            for (i in 0 until nTotal) {
+                devs[i] = abs(ratios[i] - kf)
+            }
+            median(devs, nTotal) / kf.coerceAtLeast(1e-3f)
+        } else {
+            Float.POSITIVE_INFINITY
+        }
+        val medX = if (nX > 0) median(ratiosX, nX) else kf
+        val medY = if (nY > 0) median(ratiosY, nY) else kf
+
         var sumErr = 0.0
+        var sumRelErr = 0.0
         var count = 0
         for (p in pairs) {
             val qc = p.shiftInvQuats[shiftIdx]
@@ -385,16 +449,28 @@ class VioCameraSelfCalibrator {
             if (v1.z <= 0.1f) continue
             val drxG = v1.x / v1.z - rxStart
             val dryG = v1.y / v1.z - ryStart
-            if (hypot(drxG.toDouble(), dryG.toDouble()) >= MIN_EXCITED_RAY_RAD) {
+            val gyroNorm = hypot(drxG.toDouble(), dryG.toDouble())
+            if (gyroNorm >= MIN_EXCITED_RAY_RAD) {
                 val ex = p.drxNom / kf - drxG
                 val ey = p.dryNom / kf - dryG
-                val e = min(hypot(ex.toDouble(), ey.toDouble()), HUBER_RAD.toDouble())
-                sumErr += e
+                val err = hypot(ex.toDouble(), ey.toDouble())
+                sumErr += min(err, HUBER_RAD.toDouble())
+                sumRelErr += min(err / gyroNorm, 0.50)
                 count++
             }
         }
         val score = if (count >= 4) sumErr / count else Double.POSITIVE_INFINITY
-        return kf to score
+        val meanRelErr = if (count >= 4) sumRelErr / count else Double.POSITIVE_INFINITY
+        return ShiftSolveResult(
+            kf = kf,
+            score = score,
+            meanRelErr = meanRelErr,
+            relMad = relMad,
+            nX = nX,
+            nY = nY,
+            medX = medX,
+            medY = medY
+        )
     }
 
     private fun solveParameters() {
@@ -402,12 +478,12 @@ class VioCameraSelfCalibrator {
         if (pairs.size < minPairs) return
 
         val results = Array(SHIFTS_MS.size) { si -> solveForShift(si) }
-        val zeroScore = results[ZERO_SHIFT_INDEX].second
+        val zeroScore = results[ZERO_SHIFT_INDEX].score
 
         var bestIdx = ZERO_SHIFT_INDEX
         var bestScore = zeroScore
         for (si in results.indices) {
-            val sc = results[si].second
+            val sc = results[si].score
             if (sc < bestScore) {
                 bestScore = sc
                 bestIdx = si
@@ -425,14 +501,61 @@ class VioCameraSelfCalibrator {
         }
 
         val chosen = results[chosenIdx]
-        if (!chosen.second.isFinite()) return
+        if (!chosen.score.isFinite() || !chosen.meanRelErr.isFinite() || !chosen.relMad.isFinite()) return
 
         val deadband = if (currentCalibratedLens) 0.04f else 0.025f
-        val newKf = if (abs(chosen.first - 1.0f) <= deadband) 1.0f else chosen.first
+        val candidateKf = if (abs(chosen.kf - 1.0f) <= deadband) 1.0f else chosen.kf
+        val candidateLag = SHIFTS_MS[chosenIdx].toFloat()
 
-        currentLagOffsetMs = SHIFTS_MS[chosenIdx].toFloat()
-        currentKf = newKf
+        // Hardened anti-poisoning gate: once a hardware calibration is persisted or locked in-session,
+        // single-axis peeks, wrist-pivot tilts, or combined head+phone gameplay must NEVER overwrite it.
+        // Only a strictly consistent, 2-axis isotropic high-evidence batch can refine a locked kf.
+        if (hasPersistedPrior || sessionLocked) {
+            val hasTwoAxisProof = pairs.size >= LOCK_MIN_PAIRS &&
+                chosen.nX >= LOCK_MIN_AXIS_SAMPLES &&
+                chosen.nY >= LOCK_MIN_AXIS_SAMPLES
+            val twoAxisAsymmetry = abs(chosen.medX - chosen.medY) / chosen.kf.coerceAtLeast(1e-3f)
+            val highQuality = hasTwoAxisProof &&
+                twoAxisAsymmetry <= MAX_TWO_AXIS_ASYMMETRY &&
+                chosen.relMad <= MAX_LOCK_REL_MAD &&
+                chosen.meanRelErr <= MAX_LOCK_MEAN_REL_ERR
+            if (!highQuality) return
+
+            val blendedKf = if (hasPersistedPrior) {
+                (0.5f * currentKf + 0.5f * candidateKf).coerceIn(K_MIN, K_MAX)
+            } else {
+                candidateKf
+            }
+            val finalKf = if (abs(blendedKf - 1.0f) <= deadband) 1.0f else blendedKf
+            if (abs(finalKf - currentKf) < 0.02f && abs(candidateLag - currentLagOffsetMs) < 10f) {
+                return
+            }
+            currentKf = finalKf
+            currentLagOffsetMs = candidateLag
+            currentSource = CalibrationSource.CONVERGED
+            hasPersistedPrior = false
+            return
+        }
+
+        // Initial cold-start convergence requires consistent rigid-rotation ratios & low relative residual.
+        if (chosen.relMad > MAX_INIT_REL_MAD || chosen.meanRelErr > MAX_INIT_MEAN_REL_ERR) {
+            return
+        }
+
+        currentLagOffsetMs = candidateLag
+        currentKf = candidateKf
         currentSource = CalibrationSource.CONVERGED
+
+        val twoAxisAsymmetry = abs(chosen.medX - chosen.medY) / chosen.kf.coerceAtLeast(1e-3f)
+        if (pairs.size >= LOCK_MIN_PAIRS &&
+            chosen.nX >= LOCK_MIN_AXIS_SAMPLES &&
+            chosen.nY >= LOCK_MIN_AXIS_SAMPLES &&
+            twoAxisAsymmetry <= MAX_TWO_AXIS_ASYMMETRY &&
+            chosen.relMad <= MAX_LOCK_REL_MAD &&
+            chosen.meanRelErr <= MAX_LOCK_MEAN_REL_ERR
+        ) {
+            sessionLocked = true
+        }
     }
 
     private fun median(buf: FloatArray, count: Int): Float {
