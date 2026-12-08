@@ -86,26 +86,37 @@ jobs:
 
       - name: Verify mandatory optical & trace regression suites executed
         run: |
-          for suite in \
-            "com.amazingfish.prizeclaw3d.ObliqueProjectionInvariantTest" \
-            "com.amazingfish.prizeclaw3d.ProjectionLengthSolidificationTest" \
-            "com.amazingfish.prizeclaw3d.PhysicalWindowProjectionTest" \
-            "com.amazingfish.prizeclaw3d.KooimaProjectionTest" \
-            "com.amazingfish.prizeclaw3d.VioCameraSelfCalibratorTest" \
-            "com.amazingfish.prizeclaw3d.TraceCorpusRegressionTest" \
-            "com.amazingfish.prizeclaw3d.VerticalAimingCalculatorTest"
-          do
-            XML="app/build/test-results/testDebugUnitTest/TEST-${suite}.xml"
-            if [ ! -f "${XML}" ]; then
-              echo "::error::Mandatory test suite XML missing: ${XML}"
-              exit 1
-            fi
-            if grep -qE 'failures="[1-9]|errors="[1-9]' "${XML}"; then
-              echo "::error::Mandatory test suite failed: ${suite}"
-              exit 1
-            fi
-          done
-          echo "OK: All mandatory optical, projection, and 4-trace corpus suites passed."
+          python3 - <<'EOF'
+          import pathlib, sys, xml.etree.ElementTree as ET
+          suites = [
+              "com.amazingfish.prizeclaw3d.ObliqueProjectionInvariantTest",
+              "com.amazingfish.prizeclaw3d.ProjectionLengthSolidificationTest",
+              "com.amazingfish.prizeclaw3d.PhysicalWindowProjectionTest",
+              "com.amazingfish.prizeclaw3d.KooimaProjectionTest",
+              "com.amazingfish.prizeclaw3d.VioCameraSelfCalibratorTest",
+              "com.amazingfish.prizeclaw3d.TraceCorpusRegressionTest",
+              "com.amazingfish.prizeclaw3d.VerticalAimingCalculatorTest",
+          ]
+          for suite in suites:
+              xml_path = pathlib.Path(f"app/build/test-results/testDebugUnitTest/TEST-{suite}.xml")
+              if not xml_path.is_file():
+                  print(f"::error::Mandatory test suite XML missing: {xml_path}", file=sys.stderr)
+                  sys.exit(1)
+              root = ET.parse(xml_path).getroot()
+              tests = int(root.attrib.get("tests", "0"))
+              failures = int(root.attrib.get("failures", "0"))
+              errors = int(root.attrib.get("errors", "0"))
+              skipped = int(root.attrib.get("skipped", "0"))
+              if tests <= 0 or failures > 0 or errors > 0 or skipped > 0:
+                  print(
+                      f"::error::Mandatory suite {suite} failed fail-closed gate: "
+                      f"tests={tests}, failures={failures}, errors={errors}, skipped={skipped}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              print(f"  PASS: {suite} (tests={tests}, failures=0, errors=0, skipped=0)")
+          print("OK: All mandatory optical, projection, and 4-trace corpus suites passed.")
+          EOF
 
   cpp-headless-physics-stress:
     name: "C++ Jolt 288-Cycle Headless Physics Gate"
