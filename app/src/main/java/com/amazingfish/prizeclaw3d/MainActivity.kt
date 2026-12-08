@@ -70,7 +70,14 @@ class MainActivity : AppCompatActivity() {
     private var lastPhaseText: String = ""
     private var lastHudText: String = ""
 
-    private val plushDisplayNames = arrayOf("Mochi Cat", "Lop Bunny", "Chubby Bear", "Pancake Whale")
+    private val plushDisplayNames = arrayOf(
+        "Mochi Cat",
+        "Lop Bunny",
+        "Chubby Bear",
+        "Pancake Whale",
+        "Shiba Loaf",
+        "Octo Star"
+    )
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()

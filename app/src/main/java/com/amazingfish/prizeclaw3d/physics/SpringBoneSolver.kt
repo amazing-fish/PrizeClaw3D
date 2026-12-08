@@ -9,18 +9,19 @@ class SpringBoneSolver(
     private val damping: Float = 9.0f,
     private val maxDeflectionDeg: Float = 28f
 ) {
-    private val angleX = FloatArray(NativeClawPhysics.PLUSH_COUNT)
-    private val angleZ = FloatArray(NativeClawPhysics.PLUSH_COUNT)
-    private val velX = FloatArray(NativeClawPhysics.PLUSH_COUNT)
-    private val velZ = FloatArray(NativeClawPhysics.PLUSH_COUNT)
+    private val angleX = FloatArray(ClawSnapshotLayout.PLUSH_COUNT)
+    private val angleZ = FloatArray(ClawSnapshotLayout.PLUSH_COUNT)
+    private val velX = FloatArray(ClawSnapshotLayout.PLUSH_COUNT)
+    private val velZ = FloatArray(ClawSnapshotLayout.PLUSH_COUNT)
 
     /**
-     * Advances spring bones from the flat physics snapshot buffer (accel floats at indices 63..74).
+     * Advances spring bones from the flat JniBridge v2 physics snapshot buffer
+     * using [ClawSnapshotLayout.accelOffsetFor] (zero hardcoded offsets).
      */
     fun stepFromSnapshot(snapshotBuffer: FloatArray, dtSeconds: Float) {
         val dt = dtSeconds.coerceIn(1e-4f, 0.033f)
-        for (i in 0 until NativeClawPhysics.PLUSH_COUNT) {
-            val base = 63 + i * 3
+        for (i in 0 until ClawSnapshotLayout.PLUSH_COUNT) {
+            val base = ClawSnapshotLayout.accelOffsetFor(i)
             val ax = snapshotBuffer[base].coerceIn(-30f, 30f)
             val ay = snapshotBuffer[base + 1].coerceIn(-30f, 30f)
             val az = snapshotBuffer[base + 2].coerceIn(-30f, 30f)

@@ -2,7 +2,7 @@
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/Factory.h>
-#include <Jolt/Core/JobSystemThreadPool.h>
+#include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyActivationListener.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -104,13 +104,12 @@ bool isPlushMat(MaterialKind k) {
 }
 
 PairFrictionSpec lookupPairFriction(MaterialKind a, MaterialKind b) {
-    // Ensure canonical ordering for pair lookup
     if (static_cast<uint64_t>(a) > static_cast<uint64_t>(b)) std::swap(a, b);
 
     // Rubber claw tip x Plush fabric (high static stick, lower dynamic slip)
     if (a == MaterialKind::CLAW_RUBBER_TIP && isPlushMat(b)) {
-        if (b == MaterialKind::PLUSH_VELVET) return {0.96f, 0.74f, 0.04f};
-        if (b == MaterialKind::PLUSH_SMOOTH) return {0.50f, 0.34f, 0.05f};
+        if (b == MaterialKind::PLUSH_VELVET) return {0.98f, 0.76f, 0.04f};
+        if (b == MaterialKind::PLUSH_SMOOTH) return {0.54f, 0.36f, 0.05f};
         return {0.90f, 0.68f, 0.04f}; // PLUSH_SOFT
     }
     // Metal shaft x Plush fabric (slicker than rubber tips)
@@ -137,10 +136,18 @@ class ClawContactListener final : public JPH::ContactListener {
 public:
     std::atomic<bool> clawHitPlush{false};
     std::atomic<bool> clawHitFloor{false};
+    std::atomic<bool> clawHitAcrylic{false};
+    std::atomic<int32_t> maxImpulseMilli{0};
 
     void clearStepFlags() {
         clawHitPlush.store(false, std::memory_order_relaxed);
         clawHitFloor.store(false, std::memory_order_relaxed);
+        clawHitAcrylic.store(false, std::memory_order_relaxed);
+        maxImpulseMilli.store(0, std::memory_order_relaxed);
+    }
+
+    float maxContactImpulseNorm() const {
+        return std::clamp(static_cast<float>(maxImpulseMilli.load(std::memory_order_relaxed)) * 0.001f, 0.0f, 1.0f);
     }
 
     void OnContactAdded(
@@ -162,6 +169,13 @@ public:
     }
 
 private:
+    void recordImpulseNorm(float norm) {
+        const int32_t milli = static_cast<int32_t>(std::clamp(norm, 0.0f, 1.0f) * 1000.0f);
+        int32_t prev = maxImpulseMilli.load(std::memory_order_relaxed);
+        while (milli > prev && !maxImpulseMilli.compare_exchange_weak(prev, milli, std::memory_order_relaxed)) {
+        }
+    }
+
     void applyStickSlip(
         const JPH::Body& b1,
         const JPH::Body& b2,
@@ -174,17 +188,18 @@ private:
 
         const PairFrictionSpec spec = lookupPairFriction(m1, m2);
 
-        // Compute tangential relative velocity at first contact point for genuine static->dynamic friction transition
         float vTan = 0.0f;
+        float vNormalAbs = 0.0f;
         if (!manifold.mRelativeContactPointsOn1.empty()) {
             const JPH::RVec3 p = manifold.GetWorldSpaceContactPointOn1(0);
             const JPH::Vec3 vRel = b1.GetPointVelocity(p) - b2.GetPointVelocity(p);
             const JPH::Vec3 n = manifold.mWorldSpaceNormal;
-            const JPH::Vec3 vT = vRel - n * vRel.Dot(n);
+            const float vn = vRel.Dot(n);
+            vNormalAbs = std::fabs(vn);
+            const JPH::Vec3 vT = vRel - n * vn;
             vTan = vT.Length();
         }
 
-        // Smooth transition from static friction (vTan <= 0.03 m/s) to dynamic friction (vTan >= 0.14 m/s)
         const float slipFrac = std::clamp((vTan - 0.03f) / 0.11f, 0.0f, 1.0f);
         ioSettings.mCombinedFriction = spec.muStatic + (spec.muDynamic - spec.muStatic) * slipFrac;
         ioSettings.mCombinedRestitution = spec.restitution;
@@ -194,9 +209,18 @@ private:
             const bool isClaw2 = (m2 == MaterialKind::CLAW_RUBBER_TIP || m2 == MaterialKind::CLAW_METAL_SHAFT);
             if ((isClaw1 && isPlushMat(m2)) || (isClaw2 && isPlushMat(m1))) {
                 clawHitPlush.store(true, std::memory_order_relaxed);
+                recordImpulseNorm(vNormalAbs / 1.4f);
             }
             if ((isClaw1 && m2 == MaterialKind::FLOOR_FELT) || (isClaw2 && m1 == MaterialKind::FLOOR_FELT)) {
                 clawHitFloor.store(true, std::memory_order_relaxed);
+                recordImpulseNorm(vNormalAbs / 1.6f);
+            }
+            if ((isClaw1 && m2 == MaterialKind::ACRYLIC) || (isClaw2 && m1 == MaterialKind::ACRYLIC) ||
+                (isPlushMat(m1) && m2 == MaterialKind::ACRYLIC) || (isPlushMat(m2) && m1 == MaterialKind::ACRYLIC)) {
+                if (vNormalAbs > 0.14f) {
+                    clawHitAcrylic.store(true, std::memory_order_relaxed);
+                    recordImpulseNorm(vNormalAbs / 1.8f);
+                }
             }
         }
     }
@@ -274,7 +298,7 @@ JPH::RefConst<JPH::Shape> makeBox(float hx, float hy, float hz, MaterialKind mat
 
 struct ClawWorld::Impl {
     std::unique_ptr<JPH::TempAllocatorImpl> tempAllocator;
-    std::unique_ptr<JPH::JobSystemThreadPool> jobSystem;
+    std::unique_ptr<JPH::JobSystemSingleThreaded> jobSystem;
     BPLayerInterfaceImpl bpLayerInterface;
     ObjectVsBroadPhaseLayerFilterImpl objVsBpFilter;
     ObjectLayerPairFilterImpl objPairFilter;
@@ -306,19 +330,23 @@ struct ClawWorld::Impl {
 
     static constexpr float kMinCableLen = 0.08f;
     static constexpr float kMaxCableLen = 0.45f;
-    static constexpr float kOpenAngleRad = 0.70f;    // +40 deg wide open
-    static constexpr float kClosedAngleRad = -0.20f; // -11.5 deg grip closure
+    static constexpr float kOpenAngleRad = 0.44f;    // ~25 deg open (~23.5cm tip diameter: crisp skill gradient!)
+    static constexpr float kClosedAngleRad = -0.24f; // -13.8 deg firm grip closure
 
     float cableLength = kMinCableLen;
     float prongTargetAngle = kOpenAngleRad;
     bool touchedDuringDrop = false;
+    bool stopDescentRequested = false;
     float dropPostTouchDelay = 0.0f;
+    float activeGripTorqueNm = DEFAULT_PICKUP_TORQUE_NM;
+    float carryTransitionProgress = 0.0f;
 
     int32_t totalAttempts = 0;
     int32_t totalWins = 0;
     int32_t lastWonPlush = -1;
+    uint32_t pendingNewlyWonMask = 0u;
     std::array<int32_t, RenderSnapshot::PLUSH_COUNT> plushWins{};
-    std::array<bool, RenderSnapshot::PLUSH_COUNT> plushScoredThisCycle{};
+    std::array<bool, RenderSnapshot::PLUSH_COUNT> plushInTray{};
 
     // Render interpolation buffers
     std::array<BodyPose, RenderSnapshot::BODY_COUNT> prevPoses{};
@@ -333,15 +361,38 @@ struct ClawWorld::Impl {
         if (idx == 0) return gantryId;
         if (idx == 1) return hubId;
         if (idx >= 2 && idx <= 4) return prongIds[idx - 2];
-        return plushIds[idx - 5];
+        return plushIds[idx - SnapshotLayout::FIXED_CLAW_BODY_COUNT];
+    }
+
+    uint32_t computePlayfieldMask() const {
+        uint32_t mask = 0u;
+        for (int i = 0; i < RenderSnapshot::PLUSH_COUNT; ++i) {
+            if (!plushInTray[i]) mask |= (1u << i);
+        }
+        return mask;
+    }
+
+    int32_t countOnPlayfield() const {
+        int32_t c = 0;
+        for (int i = 0; i < RenderSnapshot::PLUSH_COUNT; ++i) {
+            if (!plushInTray[i]) ++c;
+        }
+        return c;
+    }
+
+    void applyActiveProngTorque(float torqueNm) {
+        activeGripTorqueNm = torqueNm;
+        for (auto& hinge : prongHinges) {
+            if (hinge) {
+                hinge->GetMotorSettings().SetTorqueLimit(torqueNm);
+            }
+        }
     }
 
     void snapshotCurrentPoses(std::array<BodyPose, RenderSnapshot::BODY_COUNT>& dst) {
         const auto& bi = physics->GetBodyInterfaceNoLock();
         for (int i = 0; i < RenderSnapshot::BODY_COUNT; ++i) {
             const auto id = trackedBodyId(i);
-            // GetPosition returns exact Shape Origin (prong hinge pivot / plush compound origin)
-            // while Jolt dynamics still use the shifted OffsetCenterOfMass for true gravity torque!
             dst[i] = toBodyPose(bi.GetPosition(id), bi.GetRotation(id));
         }
     }
@@ -367,13 +418,13 @@ struct ClawWorld::Impl {
 
     void buildCabinetStatics() {
         const float wallT = 0.08f;
-        const float minX = -CabinetDims::WIDTH * 0.5f; // -0.33
-        const float maxX = +CabinetDims::WIDTH * 0.5f; // +0.33
-        const float minZ = CabinetDims::MIN_Z;         // -0.85
-        const float maxZ = CabinetDims::MAX_Z;         // -0.25
-        const float floorY = CabinetDims::FLOOR_Y;     // -0.16
-        const float trayY = CabinetDims::TRAY_Y;       // -0.44
-        const float ceilY = CabinetDims::CEIL_Y;       // +0.50
+        const float minX = -CabinetDims::WIDTH * 0.5f; // -0.34
+        const float maxX = +CabinetDims::WIDTH * 0.5f; // +0.34
+        const float minZ = CabinetDims::MIN_Z;         // -0.91
+        const float maxZ = CabinetDims::MAX_Z;         // -0.23
+        const float floorY = CabinetDims::FLOOR_Y;     // -0.06
+        const float trayY = CabinetDims::TRAY_Y;       // -0.56
+        const float ceilY = CabinetDims::CEIL_Y;       // +0.62
         const float wallH = ceilY - trayY;
         const float wallMidY = 0.5f * (ceilY + trayY);
         const float midZ = 0.5f * (minZ + maxZ);
@@ -386,7 +437,7 @@ struct ClawWorld::Impl {
         addStaticBox(0.0f, ceilY + wallT * 0.5f, midZ, CabinetDims::WIDTH + 2.0f * wallT, wallT, CabinetDims::DEPTH + 2.0f * wallT, MaterialKind::ACRYLIC);
 
         // Raised play stage floor built from 2 slabs leaving the front-left chute hole OPEN:
-        // Chute hole footprint: x in [-0.33, -0.11], z in [-0.47, -0.25] (0.22m x 0.22m)
+        // Chute hole footprint: x in [-0.34, -0.10], z in [-0.47, -0.23] (0.24m x 0.24m)
         const float slabT = 0.045f;
         const float rightW = maxX - CabinetDims::CHUTE_MAX_X;
         addStaticBox(
@@ -413,7 +464,7 @@ struct ClawWorld::Impl {
         // Acrylic chute divider walls around the open prize chute hole (height 0.11m)
         const float divH = 0.11f;
         const float divT = 0.014f;
-        const float chuteD = maxZ - CabinetDims::CHUTE_MIN_Z; // 0.22m
+        const float chuteD = maxZ - CabinetDims::CHUTE_MIN_Z; // 0.24m
         addStaticBox(
             CabinetDims::CHUTE_MAX_X,
             floorY + divH * 0.5f,
@@ -437,7 +488,7 @@ struct ClawWorld::Impl {
         addStaticBox(0.0f, trayY - slabT * 0.5f, midZ, CabinetDims::WIDTH, slabT, CabinetDims::DEPTH, MaterialKind::FLOOR_FELT);
     }
 
-    void buildClawMechanism(float gripTorqueLimit) {
+    void buildClawMechanism(float initialTorqueLimit) {
         auto& bi = physics->GetBodyInterface();
 
         // GroupFilterTable prevents Hub <-> Prong and Prong <-> Prong self-jamming
@@ -474,8 +525,8 @@ struct ClawWorld::Impl {
         hubBcs.mMotionQuality = JPH::EMotionQuality::LinearCast;
         hubBcs.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
         hubBcs.mMassPropertiesOverride.mMass = 0.36f;
-        hubBcs.mLinearDamping = 0.35f;
-        hubBcs.mAngularDamping = 0.85f;
+        hubBcs.mLinearDamping = 0.62f;
+        hubBcs.mAngularDamping = 0.95f;
         hubBcs.mCollisionGroup = JPH::CollisionGroup(groupFilter, 1, 0);
         hubBcs.mAllowSleeping = false;
         hubId = bi.CreateAndAddBody(hubBcs, JPH::EActivation::Activate);
@@ -555,7 +606,7 @@ struct ClawWorld::Impl {
             hingeSettings.mLimitsMax = kOpenAngleRad;
             hingeSettings.mMaxFrictionTorque = 0.015f;
             hingeSettings.mMotorSettings = JPH::MotorSettings(8.0f, 1.0f);
-            hingeSettings.mMotorSettings.SetTorqueLimit(gripTorqueLimit);
+            hingeSettings.mMotorSettings.SetTorqueLimit(initialTorqueLimit);
 
             JPH::Body* prongBody = physics->GetBodyLockInterfaceNoLock().TryGetBody(prongIds[i]);
             auto* hinge = static_cast<JPH::HingeConstraint*>(hingeSettings.Create(*hubBody, *prongBody));
@@ -564,6 +615,7 @@ struct ClawWorld::Impl {
             prongHinges[i] = hinge;
             physics->AddConstraint(hinge);
         }
+        activeGripTorqueNm = initialTorqueLimit;
     }
 
     JPH::RefConst<JPH::Shape> createPlushShape(PlushType type, float& outMass) {
@@ -572,43 +624,70 @@ struct ClawWorld::Impl {
 
         switch (type) {
             case PlushType::MOCHI_CAT: {
-                // Smooth oblate round ball (0.75x miniature scale)
-                comp.AddShape(JPH::Vec3(0.0f, 0.0f, 0.0f), JPH::Quat::sIdentity(), buildEllipsoidHull(0.085f, 0.070f, 0.085f, MaterialKind::PLUSH_SMOOTH));
-                comp.AddShape(JPH::Vec3(-0.039f, 0.064f, 0.011f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 18.0f * kDegToRad), makeCapsule(0.012f, 0.015f, MaterialKind::PLUSH_SMOOTH));
-                comp.AddShape(JPH::Vec3(+0.039f, 0.064f, 0.011f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), -18.0f * kDegToRad), makeCapsule(0.012f, 0.015f, MaterialKind::PLUSH_SMOOTH));
+                // Smooth oblate round ball + tiny cat ears (~14.0cm tall, 16.0cm wide)
+                comp.AddShape(JPH::Vec3(0.0f, 0.0f, 0.0f), JPH::Quat::sIdentity(), buildEllipsoidHull(0.080f, 0.065f, 0.080f, MaterialKind::PLUSH_SMOOTH));
+                comp.AddShape(JPH::Vec3(-0.037f, 0.056f, 0.010f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 18.0f * kDegToRad), makeCapsule(0.010f, 0.013f, MaterialKind::PLUSH_SMOOTH));
+                comp.AddShape(JPH::Vec3(+0.037f, 0.056f, 0.010f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), -18.0f * kDegToRad), makeCapsule(0.010f, 0.013f, MaterialKind::PLUSH_SMOOTH));
                 comOffset = JPH::Vec3(0.0f, -0.015f, 0.0f);
-                outMass = 0.25f;
+                outMass = 0.24f;
                 break;
             }
             case PlushType::LOP_BUNNY: {
-                // Plump lower torso + narrow neck + head + two long drooping ears (natural claw hook!)
-                comp.AddShape(JPH::Vec3(0.0f, -0.041f, 0.0f), JPH::Quat::sIdentity(), makeCapsule(0.027f, 0.051f, MaterialKind::PLUSH_VELVET));
-                comp.AddShape(JPH::Vec3(0.0f, +0.019f, 0.0f), JPH::Quat::sIdentity(), makeCapsule(0.012f, 0.026f, MaterialKind::PLUSH_VELVET));
-                comp.AddShape(JPH::Vec3(0.0f, +0.065f, 0.0f), JPH::Quat::sIdentity(), makeSphere(0.047f, MaterialKind::PLUSH_VELVET));
-                comp.AddShape(JPH::Vec3(-0.054f, +0.045f, -0.008f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 28.0f * kDegToRad), makeCapsule(0.042f, 0.019f, MaterialKind::PLUSH_VELVET));
-                comp.AddShape(JPH::Vec3(+0.054f, +0.045f, -0.008f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), -28.0f * kDegToRad), makeCapsule(0.042f, 0.019f, MaterialKind::PLUSH_VELVET));
-                comOffset = JPH::Vec3(0.0f, -0.021f, 0.0f);
-                outMass = 0.18f;
+                // Compact sitting velvet bunny (~12.7cm tall: clears 13.65cm claw cavity cleanly!)
+                comp.AddShape(JPH::Vec3(0.0f, -0.018f, 0.0f), JPH::Quat::sIdentity(), buildEllipsoidHull(0.056f, 0.040f, 0.054f, MaterialKind::PLUSH_VELVET));
+                comp.AddShape(JPH::Vec3(0.0f, +0.015f, 0.0f), JPH::Quat::sIdentity(), makeCapsule(0.007f, 0.024f, MaterialKind::PLUSH_VELVET));
+                comp.AddShape(JPH::Vec3(0.0f, +0.036f, 0.0f), JPH::Quat::sIdentity(), makeSphere(0.033f, MaterialKind::PLUSH_VELVET));
+                comp.AddShape(JPH::Vec3(-0.042f, +0.018f, -0.004f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 26.0f * kDegToRad), makeCapsule(0.028f, 0.015f, MaterialKind::PLUSH_VELVET));
+                comp.AddShape(JPH::Vec3(+0.042f, +0.018f, -0.004f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), -26.0f * kDegToRad), makeCapsule(0.028f, 0.015f, MaterialKind::PLUSH_VELVET));
+                comOffset = JPH::Vec3(0.0f, -0.018f, 0.0f);
+                outMass = 0.21f;
                 break;
             }
             case PlushType::CHUBBY_BEAR: {
-                // Heavier balanced torso + round head + 4 stubby limbs creating armpit/waist crevices
-                comp.AddShape(JPH::Vec3(0.0f, -0.024f, 0.0f), JPH::Quat::sIdentity(), makeCapsule(0.032f, 0.057f, MaterialKind::PLUSH_SOFT));
-                comp.AddShape(JPH::Vec3(0.0f, +0.062f, 0.0f), JPH::Quat::sIdentity(), makeSphere(0.051f, MaterialKind::PLUSH_SOFT));
-                comp.AddShape(JPH::Vec3(-0.063f, 0.002f, 0.014f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 52.0f * kDegToRad), makeCapsule(0.021f, 0.021f, MaterialKind::PLUSH_SOFT));
-                comp.AddShape(JPH::Vec3(+0.063f, 0.002f, 0.014f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), -52.0f * kDegToRad), makeCapsule(0.021f, 0.021f, MaterialKind::PLUSH_SOFT));
-                comp.AddShape(JPH::Vec3(-0.033f, -0.081f, 0.019f), JPH::Quat::sIdentity(), makeCapsule(0.017f, 0.022f, MaterialKind::PLUSH_SOFT));
-                comp.AddShape(JPH::Vec3(+0.033f, -0.081f, 0.019f), JPH::Quat::sIdentity(), makeCapsule(0.017f, 0.022f, MaterialKind::PLUSH_SOFT));
-                comOffset = JPH::Vec3(0.0f, -0.009f, 0.0f);
-                outMass = 0.28f;
+                // Sitting chubby bear (~13.0cm tall): sturdy wide torso + round head + 4 tucked limbs (heavy armpit grab)
+                comp.AddShape(JPH::Vec3(0.0f, -0.018f, 0.0f), JPH::Quat::sIdentity(), buildEllipsoidHull(0.058f, 0.042f, 0.056f, MaterialKind::PLUSH_SOFT));
+                comp.AddShape(JPH::Vec3(0.0f, +0.036f, 0.0f), JPH::Quat::sIdentity(), makeSphere(0.034f, MaterialKind::PLUSH_SOFT));
+                comp.AddShape(JPH::Vec3(-0.055f, -0.002f, 0.012f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 52.0f * kDegToRad), makeCapsule(0.015f, 0.016f, MaterialKind::PLUSH_SOFT));
+                comp.AddShape(JPH::Vec3(+0.055f, -0.002f, 0.012f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), -52.0f * kDegToRad), makeCapsule(0.015f, 0.016f, MaterialKind::PLUSH_SOFT));
+                comp.AddShape(JPH::Vec3(-0.029f, -0.044f, 0.025f), JPH::Quat::sRotation(JPH::Vec3::sAxisX(), 70.0f * kDegToRad), makeCapsule(0.013f, 0.017f, MaterialKind::PLUSH_SOFT));
+                comp.AddShape(JPH::Vec3(+0.029f, -0.044f, 0.025f), JPH::Quat::sRotation(JPH::Vec3::sAxisX(), 70.0f * kDegToRad), makeCapsule(0.013f, 0.017f, MaterialKind::PLUSH_SOFT));
+                comOffset = JPH::Vec3(0.0f, -0.015f, 0.0f);
+                outMass = 0.27f;
                 break;
             }
             case PlushType::FLAT_WHALE: {
-                // Wide flat pancake cushion + rear tail fin (hardest flat pickup!)
-                comp.AddShape(JPH::Vec3(0.0f, 0.0f, 0.0f), JPH::Quat::sIdentity(), buildEllipsoidHull(0.122f, 0.028f, 0.104f, MaterialKind::PLUSH_SMOOTH));
-                comp.AddShape(JPH::Vec3(0.0f, 0.008f, -0.114f), JPH::Quat::sRotation(JPH::Vec3::sAxisX(), 72.0f * kDegToRad), makeCapsule(0.027f, 0.015f, MaterialKind::PLUSH_SMOOTH));
-                comOffset = JPH::Vec3(0.0f, -0.006f, 0.008f);
+                // Wide flat pancake cushion + rear tail fin (~5.6cm tall, 25.6cm wide: hardest boss pickup!)
+                comp.AddShape(JPH::Vec3(0.0f, 0.0f, 0.0f), JPH::Quat::sIdentity(), buildEllipsoidHull(0.128f, 0.028f, 0.105f, MaterialKind::PLUSH_SMOOTH));
+                comp.AddShape(JPH::Vec3(0.0f, 0.006f, -0.114f), JPH::Quat::sRotation(JPH::Vec3::sAxisX(), 72.0f * kDegToRad), makeCapsule(0.026f, 0.014f, MaterialKind::PLUSH_SMOOTH));
+                comOffset = JPH::Vec3(0.0f, -0.005f, 0.008f);
                 outMass = 0.28f;
+                break;
+            }
+            case PlushType::SHIBA_CAPSULE: {
+                // Chubby sitting Shiba Inu loaf (~12.4cm head crown): plump torso + round head + curled tail + pointed ears
+                comp.AddShape(JPH::Vec3(0.0f, -0.016f, 0.0f), JPH::Quat::sIdentity(), buildEllipsoidHull(0.055f, 0.040f, 0.058f, MaterialKind::PLUSH_SOFT));
+                comp.AddShape(JPH::Vec3(0.0f, +0.032f, 0.010f), JPH::Quat::sIdentity(), makeSphere(0.033f, MaterialKind::PLUSH_SOFT));
+                comp.AddShape(JPH::Vec3(0.0f, -0.015f, -0.054f), JPH::Quat::sRotation(JPH::Vec3::sAxisX(), 35.0f * kDegToRad), makeCapsule(0.017f, 0.014f, MaterialKind::PLUSH_SOFT));
+                comp.AddShape(JPH::Vec3(-0.022f, +0.060f, 0.006f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 14.0f * kDegToRad), makeCapsule(0.008f, 0.009f, MaterialKind::PLUSH_SOFT));
+                comp.AddShape(JPH::Vec3(+0.022f, +0.060f, 0.006f), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), -14.0f * kDegToRad), makeCapsule(0.008f, 0.009f, MaterialKind::PLUSH_SOFT));
+                comOffset = JPH::Vec3(0.0f, -0.014f, 0.0f);
+                outMass = 0.24f;
+                break;
+            }
+            case PlushType::OCTO_STAR: {
+                // Soft plush domed head + 4 slick satin tentacle lobes (rewards centered dome capture, outer lobes slip)
+                comp.AddShape(JPH::Vec3(0.0f, +0.014f, 0.0f), JPH::Quat::sIdentity(), buildEllipsoidHull(0.056f, 0.044f, 0.056f, MaterialKind::PLUSH_SOFT));
+                const float tentAngles[4] = {45.0f, 135.0f, 225.0f, 315.0f};
+                for (float deg : tentAngles) {
+                    const float rad = deg * kDegToRad;
+                    const float cx = std::cos(rad) * 0.046f;
+                    const float cz = std::sin(rad) * 0.046f;
+                    const JPH::Quat qY = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), -rad);
+                    const JPH::Quat qTilt = JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 74.0f * kDegToRad);
+                    comp.AddShape(JPH::Vec3(cx, -0.020f, cz), qY * qTilt, makeCapsule(0.018f, 0.015f, MaterialKind::PLUSH_SMOOTH));
+                }
+                comOffset = JPH::Vec3(0.0f, -0.014f, 0.0f);
+                outMass = 0.25f;
                 break;
             }
         }
@@ -618,13 +697,15 @@ struct ClawWorld::Impl {
     }
 
     JPH::RVec3 defaultPlushSpawnPos(int idx, std::mt19937& rng) {
-        std::uniform_real_distribution<float> jitter(-0.018f, 0.018f);
-        const float y = CabinetDims::FLOOR_Y + 0.13f;
+        std::uniform_real_distribution<float> jitter(-0.010f, 0.010f);
+        const float y = CabinetDims::FLOOR_Y + 0.10f;
         switch (idx) {
-            case 0: return JPH::RVec3(0.10f + jitter(rng), y, -0.44f + jitter(rng));         // Mochi front-center-right
-            case 1: return JPH::RVec3(0.03f + jitter(rng), y + 0.02f, -0.72f + jitter(rng)); // Bunny rear-center (occluded peek!)
-            case 2: return JPH::RVec3(-0.18f + jitter(rng), y + 0.02f, -0.70f + jitter(rng));// Bear rear-left
-            default: return JPH::RVec3(0.18f + jitter(rng), y - 0.03f, -0.70f + jitter(rng));// Whale rear-right
+            case 0: return JPH::RVec3(+0.04f + jitter(rng), y,         -0.36f + jitter(rng)); // Mochi Cat: front-center-right near chute divider
+            case 1: return JPH::RVec3(+0.01f + jitter(rng), y + 0.01f, -0.58f + jitter(rng)); // Lop Bunny: center-mid (parallax peek!)
+            case 2: return JPH::RVec3(-0.18f + jitter(rng), y + 0.01f, -0.62f + jitter(rng)); // Chubby Bear: rear-left behind chute wall
+            case 3: return JPH::RVec3(+0.16f + jitter(rng), y - 0.02f, -0.71f + jitter(rng)); // Flat Whale: rear-right
+            case 4: return JPH::RVec3(+0.18f + jitter(rng), y + 0.01f, -0.46f + jitter(rng)); // Shiba Capsule: front-right sitting dog
+            default: return JPH::RVec3(-0.04f + jitter(rng), y + 0.01f, -0.75f + jitter(rng));// Octo Star: rear-center deep showcase
         }
     }
 
@@ -634,7 +715,7 @@ struct ClawWorld::Impl {
         std::uniform_real_distribution<float> yawDist(-0.5f, 0.5f);
 
         for (int i = 0; i < RenderSnapshot::PLUSH_COUNT; ++i) {
-            float mass = 0.25f;
+            float mass = 0.24f;
             auto shape = createPlushShape(static_cast<PlushType>(i), mass);
             JPH::BodyCreationSettings bcs(
                 shape,
@@ -652,16 +733,23 @@ struct ClawWorld::Impl {
             bcs.mRestitution = 0.08f;
             plushIds[i] = bi.CreateAndAddBody(bcs, JPH::EActivation::Activate);
             prevPlushVel[i] = JPH::Vec3::sZero();
+            plushInTray[i] = false;
         }
     }
 
-    void respawnPlushIfWon(int idx) {
+    void respawnSinglePlush(int idx, std::mt19937& rng, float extraDropY) {
         auto& bi = physics->GetBodyInterface();
-        std::mt19937 rng(static_cast<uint32_t>(totalAttempts * 7919 + idx * 101 + 42));
-        const JPH::RVec3 pos = defaultPlushSpawnPos(idx, rng) + JPH::RVec3(0.0, 0.14, 0.0);
-        bi.SetPositionAndRotation(plushIds[idx], pos, JPH::Quat::sIdentity(), JPH::EActivation::Activate);
+        std::uniform_real_distribution<float> yawDist(-0.5f, 0.5f);
+        const JPH::RVec3 pos = defaultPlushSpawnPos(idx, rng) + JPH::RVec3(0.0, extraDropY, 0.0);
+        bi.SetPositionAndRotation(
+            plushIds[idx],
+            pos,
+            JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yawDist(rng)),
+            JPH::EActivation::Activate
+        );
         bi.SetLinearAndAngularVelocity(plushIds[idx], JPH::Vec3::sZero(), JPH::Vec3::sZero());
         prevPlushVel[idx] = JPH::Vec3::sZero();
+        plushInTray[idx] = false;
     }
 };
 
@@ -673,8 +761,8 @@ void ClawWorld::init(uint32_t seed) {
     ensureJoltInitialized();
 
     mImpl->tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(4 * 1024 * 1024);
-    // Single worker thread is plenty for ~20 bodies on mobile (minimal power/contention).
-    mImpl->jobSystem = std::make_unique<JPH::JobSystemThreadPool>(256, 8, 1);
+    // Inline single-threaded execution eliminates worker-thread futex wakeups (~2-3x faster for 11 bodies).
+    mImpl->jobSystem = std::make_unique<JPH::JobSystemSingleThreaded>(256);
 
     mImpl->physics = std::make_unique<JPH::PhysicsSystem>();
     mImpl->physics->Init(
@@ -696,7 +784,7 @@ void ClawWorld::init(uint32_t seed) {
     mImpl->physics->SetPhysicsSettings(settings);
 
     mImpl->buildCabinetStatics();
-    mImpl->buildClawMechanism(mGripTorqueLimit);
+    mImpl->buildClawMechanism(mPickupTorqueNm);
     mImpl->buildPlushies(seed);
     mImpl->physics->OptimizeBroadPhase();
 
@@ -710,30 +798,43 @@ void ClawWorld::init(uint32_t seed) {
 }
 
 void ClawWorld::resetAllPlushies(uint32_t seed) {
-    auto& bi = mImpl->physics->GetBodyInterface();
     std::mt19937 rng(seed);
-    std::uniform_real_distribution<float> yawDist(-0.5f, 0.5f);
     for (int i = 0; i < RenderSnapshot::PLUSH_COUNT; ++i) {
-        const JPH::RVec3 pos = mImpl->defaultPlushSpawnPos(i, rng);
-        bi.SetPositionAndRotation(
-            mImpl->plushIds[i],
-            pos,
-            JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yawDist(rng)),
-            JPH::EActivation::Activate
-        );
-        bi.SetLinearAndAngularVelocity(mImpl->plushIds[i], JPH::Vec3::sZero(), JPH::Vec3::sZero());
-        mImpl->prevPlushVel[i] = JPH::Vec3::sZero();
+        mImpl->respawnSinglePlush(i, rng, 0.0f);
     }
-    mImpl->plushScoredThisCycle.fill(false);
+    mImpl->lastWonPlush = -1;
+}
+
+int32_t ClawWorld::restockWonPlushies(uint32_t seed) {
+    std::mt19937 rng(seed);
+    int32_t restocked = 0;
+    for (int i = 0; i < RenderSnapshot::PLUSH_COUNT; ++i) {
+        if (mImpl->plushInTray[i]) {
+            mImpl->respawnSinglePlush(i, rng, 0.10f);
+            restocked++;
+        }
+    }
+    return restocked;
+}
+
+void ClawWorld::setGripTorqueProfile(float pickupTorqueNm, float carryTorqueNm) {
+    mPickupTorqueNm = std::clamp(pickupTorqueNm, MIN_TORQUE_NM, MAX_TORQUE_NM);
+    mCarryTorqueNm = std::clamp(carryTorqueNm, MIN_TORQUE_NM, mPickupTorqueNm);
+    if (mImpl->phase == GamePhase::RETURNING_TO_CHUTE) {
+        mImpl->applyActiveProngTorque(mCarryTorqueNm);
+    } else {
+        mImpl->applyActiveProngTorque(mPickupTorqueNm);
+    }
 }
 
 void ClawWorld::setGripTorqueLimit(float torqueNm) {
-    mGripTorqueLimit = std::clamp(torqueNm, 0.10f, 1.50f);
-    for (auto& hinge : mImpl->prongHinges) {
-        if (hinge) {
-            hinge->GetMotorSettings().SetTorqueLimit(mGripTorqueLimit);
-        }
-    }
+    const float clamped = std::clamp(torqueNm, MIN_TORQUE_NM, MAX_TORQUE_NM);
+    const float ratio = mPickupTorqueNm > 1e-4f ? (mCarryTorqueNm / mPickupTorqueNm) : 0.53f;
+    setGripTorqueProfile(clamped, clamped * std::clamp(ratio, 0.35f, 1.0f));
+}
+
+void ClawWorld::setAutoRestockMinPlayfieldCount(int32_t minCount) {
+    mAutoRestockMinPlayfield = std::clamp(minCount, 0, RenderSnapshot::PLUSH_COUNT);
 }
 
 void ClawWorld::setJoystickInput(float moveX, float moveZ) {
@@ -753,15 +854,39 @@ void ClawWorld::triggerDrop() {
         mImpl->phase = GamePhase::DROPPING_CLAW;
         mImpl->phaseTimer = 0.0f;
         mImpl->touchedDuringDrop = false;
+        mImpl->stopDescentRequested = false;
         mImpl->dropPostTouchDelay = 0.0f;
+        mImpl->carryTransitionProgress = 0.0f;
         mImpl->prongTargetAngle = Impl::kOpenAngleRad;
+        mImpl->applyActiveProngTorque(mPickupTorqueNm);
         mImpl->totalAttempts++;
         mImpl->lastWonPlush = -1;
-        mImpl->plushScoredThisCycle.fill(false);
         mImpl->joyX = 0.0f;
         mImpl->joyZ = 0.0f;
         mImpl->hasDirectTarget = false;
     }
+}
+
+bool ClawWorld::triggerStopDescent() {
+    // 80ms anti-bounce guard prevents an accidental double-tap on drop launch from clamping at rail height.
+    if (mImpl->phase != GamePhase::DROPPING_CLAW || mImpl->phaseTimer < 0.08f || mImpl->stopDescentRequested) {
+        return false;
+    }
+    mImpl->stopDescentRequested = true;
+    auto& bi = mImpl->physics->GetBodyInterface();
+    const auto gantryAttach = JPH::RVec3(mImpl->gantryX, CabinetDims::RAIL_Y - 0.022f, mImpl->gantryZ);
+    const auto hubPos = bi.GetPosition(mImpl->hubId);
+    const auto hubAttach = hubPos + JPH::RVec3(bi.GetRotation(mImpl->hubId) * JPH::Vec3(0.0f, 0.030f, 0.0f));
+    const float actualCableSpan = static_cast<float>((hubAttach - gantryAttach).Length());
+
+    mImpl->cableLength = std::clamp(actualCableSpan + 0.004f, Impl::kMinCableLen, Impl::kMaxCableLen);
+    mImpl->phase = GamePhase::CLOSING_GRIP;
+    mImpl->phaseTimer = 0.0f;
+    mImpl->prongTargetAngle = Impl::kClosedAngleRad;
+    mImpl->applyActiveProngTorque(mPickupTorqueNm);
+    mImpl->pendingHaptics.gripClosedClick = true;
+    mImpl->pendingHaptics.stopDescentTriggered = true;
+    return true;
 }
 
 bool ClawWorld::isIdle() const {
@@ -772,10 +897,27 @@ GamePhase ClawWorld::getPhase() const {
     return mImpl->phase;
 }
 
+float ClawWorld::getCableLength() const {
+    return mImpl->cableLength;
+}
+
 Vec3f ClawWorld::getPlushPosition(int32_t plushIndex) const {
     if (plushIndex < 0 || plushIndex >= RenderSnapshot::PLUSH_COUNT) return {};
     const auto p = mImpl->physics->GetBodyInterfaceNoLock().GetCenterOfMassPosition(mImpl->plushIds[plushIndex]);
     return {static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ())};
+}
+
+bool ClawWorld::isPlushOnPlayfield(int32_t plushIndex) const {
+    if (plushIndex < 0 || plushIndex >= RenderSnapshot::PLUSH_COUNT) return false;
+    return !mImpl->plushInTray[plushIndex];
+}
+
+int32_t ClawWorld::remainingPlayfieldPlushCount() const {
+    return mImpl->countOnPlayfield();
+}
+
+uint32_t ClawWorld::getPlayfieldPlushMask() const {
+    return mImpl->computePlayfieldMask();
 }
 
 void ClawWorld::stepFixed() {
@@ -796,6 +938,7 @@ void ClawWorld::stepFixed() {
         case GamePhase::IDLE_OBSERVE:
         case GamePhase::MOVING_GANTRY: {
             mImpl->prongTargetAngle = Impl::kOpenAngleRad;
+            mImpl->applyActiveProngTorque(mPickupTorqueNm);
             mImpl->cableLength = std::max(Impl::kMinCableLen, mImpl->cableLength - 0.5f * FIXED_DT);
 
             if (mImpl->hasDirectTarget) {
@@ -827,25 +970,32 @@ void ClawWorld::stepFixed() {
         case GamePhase::DROPPING_CLAW: {
             mImpl->phaseTimer += FIXED_DT;
             mImpl->prongTargetAngle = Impl::kOpenAngleRad;
-            mImpl->cableLength = std::min(Impl::kMaxCableLen, mImpl->cableLength + 0.36f * FIXED_DT);
+            mImpl->applyActiveProngTorque(mPickupTorqueNm);
 
             const auto gantryAttach = JPH::RVec3(mImpl->gantryX, CabinetDims::RAIL_Y - 0.022f, mImpl->gantryZ);
             const auto hubPos = bi.GetPosition(mImpl->hubId);
             const auto hubAttach = hubPos + JPH::RVec3(bi.GetRotation(mImpl->hubId) * JPH::Vec3(0.0f, 0.030f, 0.0f));
             const float actualCableSpan = static_cast<float>((hubAttach - gantryAttach).Length());
+
+            // Pay out winch cable only BEFORE contact slack is detected so tall lightweight plushies
+            // (like Lop Bunny) are enveloped rather than toppled by +5cm of over-paid slack.
+            if (!mImpl->touchedDuringDrop) {
+                mImpl->cableLength = std::min(Impl::kMaxCableLen, mImpl->cableLength + 0.36f * FIXED_DT);
+            }
             const float cableSlack = mImpl->cableLength - actualCableSpan;
 
-            // Real arcade winch stops when cable genuinely goes slack OR max depth is reached.
             const bool reachedBottom = (mImpl->cableLength >= Impl::kMaxCableLen - 0.004f) ||
-                                       (hubPos.GetY() <= CabinetDims::FLOOR_Y + 0.17f);
-            if (cableSlack > 0.035f && mImpl->phaseTimer > 0.25f) {
+                                       (hubPos.GetY() <= CabinetDims::FLOOR_Y + 0.165f);
+            if (!mImpl->touchedDuringDrop && cableSlack > 0.022f && mImpl->phaseTimer > 0.16f) {
                 mImpl->touchedDuringDrop = true;
+                // Immediately arrest payout with slight 5mm seat margin so prongs settle cleanly around target.
+                mImpl->cableLength = std::clamp(actualCableSpan + 0.005f, Impl::kMinCableLen, Impl::kMaxCableLen);
             }
             if (mImpl->touchedDuringDrop) {
                 mImpl->dropPostTouchDelay += FIXED_DT;
             }
-            if (reachedBottom || mImpl->dropPostTouchDelay >= 0.14f || mImpl->phaseTimer >= 1.9f) {
-                mImpl->cableLength = std::clamp(actualCableSpan + 0.008f, Impl::kMinCableLen, Impl::kMaxCableLen);
+            if (reachedBottom || mImpl->dropPostTouchDelay >= 0.065f || mImpl->phaseTimer >= 1.9f) {
+                mImpl->cableLength = std::clamp(actualCableSpan + 0.006f, Impl::kMinCableLen, Impl::kMaxCableLen);
                 mImpl->phase = GamePhase::CLOSING_GRIP;
                 mImpl->phaseTimer = 0.0f;
                 mImpl->prongTargetAngle = Impl::kClosedAngleRad;
@@ -856,9 +1006,11 @@ void ClawWorld::stepFixed() {
         case GamePhase::CLOSING_GRIP: {
             mImpl->phaseTimer += FIXED_DT;
             mImpl->prongTargetAngle = Impl::kClosedAngleRad;
+            mImpl->applyActiveProngTorque(mPickupTorqueNm);
             if (mImpl->phaseTimer >= 0.55f) {
                 mImpl->phase = GamePhase::LIFTING_CLAW;
                 mImpl->phaseTimer = 0.0f;
+                mImpl->carryTransitionProgress = 0.0f;
             }
             break;
         }
@@ -866,15 +1018,32 @@ void ClawWorld::stepFixed() {
             mImpl->phaseTimer += FIXED_DT;
             mImpl->prongTargetAngle = Impl::kClosedAngleRad;
             mImpl->cableLength = std::max(Impl::kMinCableLen, mImpl->cableLength - 0.30f * FIXED_DT);
+
+            // Real arcade two-stage solenoid curve: full pickup torque breaks target off the pile,
+            // then ramps smoothly to carry torque once lifted clear (near top rail), letting
+            // off-center pinches naturally wobble/slip while centered or hooked grabs hold firm.
+            const float nearTopFrac = std::clamp(
+                (Impl::kMinCableLen + 0.11f - mImpl->cableLength) / 0.11f,
+                0.0f,
+                1.0f
+            );
+            mImpl->carryTransitionProgress = std::max(mImpl->carryTransitionProgress, nearTopFrac);
+            const float curTorque = mPickupTorqueNm + (mCarryTorqueNm - mPickupTorqueNm) * mImpl->carryTransitionProgress;
+            mImpl->applyActiveProngTorque(curTorque);
+
             if (mImpl->cableLength <= Impl::kMinCableLen + 0.002f && mImpl->phaseTimer >= 0.35f) {
+                // Realistic top-stop rail bump: brief upward arrest impulse transfers into hub swing.
+                bi.AddImpulse(mImpl->hubId, JPH::Vec3(0.0f, 0.038f, 0.0f));
                 mImpl->phase = GamePhase::RETURNING_TO_CHUTE;
                 mImpl->phaseTimer = 0.0f;
+                mImpl->applyActiveProngTorque(mCarryTorqueNm);
             }
             break;
         }
         case GamePhase::RETURNING_TO_CHUTE: {
             mImpl->phaseTimer += FIXED_DT;
             mImpl->prongTargetAngle = Impl::kClosedAngleRad;
+            mImpl->applyActiveProngTorque(mCarryTorqueNm);
             const float dx = CabinetDims::HOME_X - mImpl->gantryX;
             const float dz = CabinetDims::HOME_Z - mImpl->gantryZ;
             const float dist = std::hypot(dx, dz);
@@ -886,6 +1055,7 @@ void ClawWorld::stepFixed() {
                 mImpl->phase = GamePhase::RELEASING;
                 mImpl->phaseTimer = 0.0f;
                 mImpl->prongTargetAngle = Impl::kOpenAngleRad;
+                mImpl->applyActiveProngTorque(mPickupTorqueNm);
                 mImpl->pendingHaptics.gripReleasedClick = true;
             }
             break;
@@ -893,6 +1063,7 @@ void ClawWorld::stepFixed() {
         case GamePhase::RELEASING: {
             mImpl->phaseTimer += FIXED_DT;
             mImpl->prongTargetAngle = Impl::kOpenAngleRad;
+            mImpl->applyActiveProngTorque(mPickupTorqueNm);
             if (mImpl->phaseTimer >= 0.90f) {
                 mImpl->phase = GamePhase::RESULT_COOLDOWN;
                 mImpl->phaseTimer = 0.0f;
@@ -903,10 +1074,11 @@ void ClawWorld::stepFixed() {
             mImpl->phaseTimer += FIXED_DT;
             mImpl->prongTargetAngle = Impl::kOpenAngleRad;
             if (mImpl->phaseTimer >= 0.85f) {
-                for (int i = 0; i < RenderSnapshot::PLUSH_COUNT; ++i) {
-                    if (mImpl->plushScoredThisCycle[i]) {
-                        mImpl->respawnPlushIfWon(i);
-                    }
+                // Keep won plushies in the lower prize tray across consecutive plays so players
+                // can push/nudge remaining plushies over multiple turns; auto-restock only when
+                // the playfield drops to or below mAutoRestockMinPlayfield.
+                if (mAutoRestockMinPlayfield > 0 && mImpl->countOnPlayfield() <= mAutoRestockMinPlayfield) {
+                    restockWonPlushies(static_cast<uint32_t>(mImpl->totalAttempts * 7919 + 42));
                 }
                 mImpl->phase = GamePhase::IDLE_OBSERVE;
                 mImpl->phaseTimer = 0.0f;
@@ -948,15 +1120,22 @@ void ClawWorld::stepFixed() {
     // 3. Step Jolt Physics 120Hz
     mImpl->physics->Update(FIXED_DT, 1, mImpl->tempAllocator.get(), mImpl->jobSystem.get());
 
-    // 4. Process contact feedback (haptics on brush; genuine cable slack stops winch descent)
+    // 4. Process contact feedback & peak normal contact impulse
     if (mImpl->contactListener.clawHitPlush.load(std::memory_order_relaxed)) {
         mImpl->pendingHaptics.clawTouchedPlush = true;
     }
     if (mImpl->contactListener.clawHitFloor.load(std::memory_order_relaxed)) {
         mImpl->pendingHaptics.clawTouchedFloor = true;
     }
+    if (mImpl->contactListener.clawHitAcrylic.load(std::memory_order_relaxed)) {
+        mImpl->pendingHaptics.clawTouchedAcrylic = true;
+    }
+    mImpl->pendingHaptics.contactImpulseNorm = std::max(
+        mImpl->pendingHaptics.contactImpulseNorm,
+        mImpl->contactListener.maxContactImpulseNorm()
+    );
 
-    // 5. Check prize chute sensor & physics health metrics (tunneling / blowup / NaN)
+    // 5. Check prize chute sensor (supports multi-win bitmask!) & physics health metrics
     for (int i = 0; i < RenderSnapshot::PLUSH_COUNT; ++i) {
         const JPH::BodyID pid = mImpl->plushIds[i];
         const JPH::RVec3 pos = bi.GetCenterOfMassPosition(pid);
@@ -972,7 +1151,6 @@ void ClawWorld::stepFixed() {
         } else {
             if (speed > mHealth.maxBodySpeed) mHealth.maxBodySpeed = speed;
             if (speed > 25.0f) mHealth.blowupViolations++;
-            // Check strict containment inside compact cabinet shell
             const float halfOuterW = CabinetDims::WIDTH * 0.5f + 0.08f;
             if (px < -halfOuterW || px > halfOuterW || pz < CabinetDims::MIN_Z - 0.08f || pz > CabinetDims::MAX_Z + 0.08f ||
                 py < CabinetDims::TRAY_Y - 0.12f || py > CabinetDims::CEIL_Y + 0.12f) {
@@ -985,10 +1163,11 @@ void ClawWorld::stepFixed() {
         mImpl->plushAccel[i] = {acc.GetX(), acc.GetY(), acc.GetZ()};
         mImpl->prevPlushVel[i] = vel;
 
-        // Genuine physical chute drop detection (entered hole below floor inside chute footprint)
+        // Genuine physical chute drop detection (edge-triggered by plushInTray[i] so multi-wins never overwrite!)
         const bool inChuteFootprint = (px <= CabinetDims::CHUTE_MAX_X + 0.02f) && (pz >= CabinetDims::CHUTE_MIN_Z - 0.02f);
-        if (!mImpl->plushScoredThisCycle[i] && inChuteFootprint && py < CabinetDims::FLOOR_Y - 0.08f) {
-            mImpl->plushScoredThisCycle[i] = true;
+        if (!mImpl->plushInTray[i] && inChuteFootprint && py < CabinetDims::FLOOR_Y - 0.08f) {
+            mImpl->plushInTray[i] = true;
+            mImpl->pendingNewlyWonMask |= (1u << i);
             mImpl->totalWins++;
             mImpl->plushWins[i]++;
             mImpl->lastWonPlush = i;
@@ -1015,14 +1194,24 @@ void ClawWorld::fillInterpolatedSnapshot(float alpha, RenderSnapshot& outSnapsho
     outSnapshot.totalAttempts = mImpl->totalAttempts;
     outSnapshot.totalWins = mImpl->totalWins;
     outSnapshot.lastWonPlushIndex = mImpl->lastWonPlush;
+    outSnapshot.newlyWonPlushMask = mImpl->pendingNewlyWonMask;
+    outSnapshot.playfieldPlushMask = mImpl->computePlayfieldMask();
+    outSnapshot.activeGripTorqueNorm = mPickupTorqueNm > 1e-4f
+        ? std::clamp(mImpl->activeGripTorqueNm / mPickupTorqueNm, 0.0f, 1.0f)
+        : 1.0f;
     outSnapshot.plushWins = mImpl->plushWins;
     outSnapshot.haptics = mImpl->pendingHaptics;
-    // Reset one-shot haptic pulses after handing them to the render/UI frame
+
+    // Drain one-shot events after handing them to the render/UI frame
+    mImpl->pendingNewlyWonMask = 0u;
     mImpl->pendingHaptics.clawTouchedPlush = false;
     mImpl->pendingHaptics.clawTouchedFloor = false;
     mImpl->pendingHaptics.gripClosedClick = false;
     mImpl->pendingHaptics.gripReleasedClick = false;
     mImpl->pendingHaptics.prizeWonChime = false;
+    mImpl->pendingHaptics.clawTouchedAcrylic = false;
+    mImpl->pendingHaptics.stopDescentTriggered = false;
+    mImpl->pendingHaptics.contactImpulseNorm = 0.0f;
 }
 
 void ClawWorld::update(float frameDtSeconds, RenderSnapshot& outSnapshot) {
