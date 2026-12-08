@@ -134,5 +134,12 @@ HUD 新增以下客观指标（10 秒滑动窗口）：
 2. 点击 **Rec Trace 15s** 录制一段“静止手机连续左右/上下快速转头 + 急停（约 8 秒）→ 手持转动机台（约 6 秒）”的完整轨迹，并在侧视角度确认正方形机台底面与三爪/娃娃落槽对齐，结束后自动弹出系统分享面板（文件名 `trace_<时间>_<机型>.jsonl.txt`），可将新轨迹直接上传至 Issue #23/#24/#25 闭环核验。
 3. 轨迹首行 `header` 自动包含 `optics: "PHYSICAL_WINDOW"`、`vio_kfx / vio_kfy` 与 HAL 参数（`active_arr / phys_mm / fl_mm / zoom_rng / ts_src`），末行 `summary` 与逐帧 `tel` 记录 `e2a / a2s / s2r` 与探针坐标。
 
+### v0.7.1-eye-stable 实机复测与回传清单（Issue #29 验收）
+1. 从 `v0.6.x` / `v0.7.0` 直接覆盖升级安装 `PrizeClaw3D-v0.7.1-eye-stable-debug.apk`（无需卸载），确认默认 `MP: GPU`、`Optics : Physical`、`ver=0.7.1-eye-stable`。
+2. **静止手机核心验收**：点击 **Rec Trace 15s** 录制“快速左右/上下摆头 → 摆头末端急停 → 立即反向摆头 → 近距贴屏上下/左右探头”的完整轨迹，重点确认：
+   - 摆头急停瞬间与反向第一拍画面紧跟头部无粘滞拖尾，微晃手机握持边不再长期锁死为手持慢速模式；
+   - 近距贴屏探头（`z ~ 12–18cm`）不触发误报 `EDGE_HOLD` 卡顿，垂直视角不产生上/下漂移。
+3. 将生成的 `trace_<时间>_<机型>.jsonl.txt` 回传至 Issue `#29`，确认实机体感与离线基线一致后再关闭 `#29` 并推进 `v1.x`。
+
 ### 分发与安装渠道说明
 - 自 `v0.4.0` / `v0.5.0` 起，Debug APK 统一通过 **GitHub Releases** 分发（由 `.github/workflows/release-apk.yml` 在 GitHub Actions 中自动构建并挂载为 Release 附件），不再通过 Google Drive 上传分享。
