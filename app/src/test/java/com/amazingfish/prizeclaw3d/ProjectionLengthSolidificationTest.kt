@@ -279,8 +279,55 @@ class ProjectionLengthSolidificationTest {
         val nominal = CameraIntrinsics(480f, 480f, 240f, 320f, 480, 640, false)
         val trueIntr = nominal.copy(fx = nominal.fx * 1.29f, fy = nominal.fy * 1.29f)
 
-        // 16 deg/s gentle ramp at 30fps (~0.0093 rad per frame -> single frame < 0.025 rad,
+        // 1. Stationary phone + wide head sway must admit 0 pairs even with trueIntr != nominal.
+        val tStat = 2_000_000_000L
+        var tgS = tStat
+        while (tgS <= tStat + 3_000_000_000L) {
+            gyro.push(tgS, 0f, 0f, 0f)
+            tgS += 5_000_000L
+        }
+        var tcS = tStat + 150_000_000L
+        while (tcS <= tStat + 2_900_000_000L) {
+            val s = (tcS - tStat) * 1e-9
+            val eye = Vec3((0.15 * sin(2.4 * s)).toFloat(), (0.06 * cos(1.7 * s)).toFloat(), 0.35f)
+            cal.onObservation(tcS, synthObs(eye, trueIntr), nominal, false, 0f, 0f, gyro)
+            tcS += 33_333_333L
+        }
+        assertEquals("Stationary phone must admit 0 pairs", 0, cal.snapshot().sampleCount)
+
+        // 2. Hand micro-tremor (±0.025 rad) over 0.50s anchor window + head translation must admit 0 pairs.
+        cal.reset()
+        val gyroTremor = RawGyroRingBuffer(capacity = 4096)
+        val tTr = 20_000_000_000L
+        fun tremorQuat(tNs: Long): Quat {
+            val s = ((tNs - tTr) * 1e-9).coerceAtLeast(0.0)
+            val rx = (0.022 * sin(6.0 * s)).toFloat()
+            val ry = (0.024 * cos(5.0 * s)).toFloat()
+            return (Quat.fromAxisAngle(Vec3.UNIT_Y, ry) * Quat.fromAxisAngle(Vec3.UNIT_X, rx)).normalized()
+        }
+        var qpT = tremorQuat(tTr)
+        var tgT = tTr + 5_000_000L
+        while (tgT <= tTr + 3_000_000_000L) {
+            val qcT = tremorQuat(tgT)
+            val rvT = quatToRotVec((qpT.conjugate() * qcT).normalized())
+            gyroTremor.push(tgT, rvT.x / 0.005f, rvT.y / 0.005f, rvT.z / 0.005f)
+            qpT = qcT
+            tgT += 5_000_000L
+        }
+        var tcT = tTr + 150_000_000L
+        while (tcT <= tTr + 2_900_000_000L) {
+            val s = (tcT - tTr) * 1e-9
+            val worldEyeT = Vec3((0.14 * sin(2.8 * s)).toFloat(), (0.05 * cos(2.1 * s)).toFloat(), 0.35f)
+            val eyeCamT = tremorQuat(tcT).conjugate().rotate(worldEyeT)
+            cal.onObservation(tcT, synthObs(eyeCamT, trueIntr), nominal, false, 0f, 0f, gyroTremor)
+            tcT += 66_666_667L
+        }
+        assertEquals("Hand micro-tremor must admit 0 pairs", 0, cal.snapshot().sampleCount)
+
+        // 3. 16 deg/s gentle ramp at 30fps (~0.0093 rad per frame -> single frame < 0.025 rad,
         // requires multi-frame sliding anchor admission to converge!).
+        cal.reset()
+        val gyroGentle = RawGyroRingBuffer(capacity = 4096)
         val t0 = 5_000_000_000L
         val dur = 3_600_000_000L
         fun gentleQuat(tNs: Long): Quat {
@@ -293,7 +340,7 @@ class ProjectionLengthSolidificationTest {
         while (tg <= t0 + dur + 100_000_000L) {
             val qc = gentleQuat(tg)
             val rv = quatToRotVec((qPrev.conjugate() * qc).normalized())
-            gyro.push(tg, rv.x / 0.005f, rv.y / 0.005f, rv.z / 0.005f)
+            gyroGentle.push(tg, rv.x / 0.005f, rv.y / 0.005f, rv.z / 0.005f)
             qPrev = qc
             tg += 5_000_000L
         }
@@ -301,7 +348,7 @@ class ProjectionLengthSolidificationTest {
         val worldEye = Vec3(0f, 0f, 0.35f)
         while (tc <= t0 + dur) {
             val eyeInCam = gentleQuat(tc).conjugate().rotate(worldEye)
-            cal.onObservation(tc, synthObs(eyeInCam, trueIntr), nominal, false, 0f, 0f, gyro)
+            cal.onObservation(tc, synthObs(eyeInCam, trueIntr), nominal, false, 0f, 0f, gyroGentle)
             tc += 33_333_333L
         }
         val snap = cal.snapshot()
