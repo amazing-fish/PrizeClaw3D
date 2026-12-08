@@ -653,7 +653,7 @@ class FrontCameraTracker(
                         ?: Vec3.ZERO
                     rec.updateMetaIfMissing(
                         TrackingTraceCodec.TraceMeta(
-                            version = "1.1.0",
+                            version = "1.1.1",
                             screenWidthMeters = spec?.widthMeters ?: 0.068,
                             screenHeightMeters = spec?.heightMeters ?: 0.150,
                             intrinsics = intrinsics,
