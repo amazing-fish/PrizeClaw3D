@@ -28,6 +28,7 @@ import com.amazingfish.prizeclaw3d.game.PlushCatalog
 import com.amazingfish.prizeclaw3d.game.SharedPreferencesCollectionStore
 import com.amazingfish.prizeclaw3d.math.Vec3
 import com.amazingfish.prizeclaw3d.render.FilamentRenderer
+import com.amazingfish.prizeclaw3d.render.OpticalBenchEyePreset
 import com.amazingfish.prizeclaw3d.tracking.EyeTrackingMode
 import com.amazingfish.prizeclaw3d.tracking.HeadTrackerController
 import com.amazingfish.prizeclaw3d.ui.JoystickView
@@ -51,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scoreBadge: TextView
     private lateinit var phaseLabel: TextView
     private lateinit var joystick: JoystickView
+    private lateinit var controlDeckContainer: View
     private lateinit var btnDropClaw: Button
     private lateinit var btnResetJitter: Button
     private lateinit var btnResetPlush: Button
@@ -59,6 +61,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToggleHud: Button
     private lateinit var btnToggleAudio: Button
     private lateinit var btnToggleDelegate: Button
+    private lateinit var btnToggleBench: Button
+    private lateinit var btnCycleEyePreset: Button
 
     private lateinit var trackerController: HeadTrackerController
     private lateinit var filamentRenderer: FilamentRenderer
@@ -68,6 +72,8 @@ class MainActivity : AppCompatActivity() {
     private var hudVisible = true
     private var audioMuted = false
     private var touchSimEnabled = false
+    private var opticalBenchEnabled = false
+    private var opticalBenchEyePreset = OpticalBenchEyePreset.LIVE
     private var simEyeMeters = Vec3(0f, 0.02f, 0.45f)
     private var cameraPermissionGranted = false
     private var initialized = false
@@ -228,6 +234,16 @@ class MainActivity : AppCompatActivity() {
             )
             btnToggleDelegate.setOnClickListener {
                 applyPreferredDelegate(trackerController.preferredDelegate().next())
+            }
+
+            controlDeckContainer = findViewById(R.id.controlDeckContainer)
+            btnToggleBench = findViewById(R.id.btnToggleBench)
+            btnCycleEyePreset = findViewById(R.id.btnCycleEyePreset)
+            btnToggleBench.setOnClickListener {
+                setOpticalBenchMode(!opticalBenchEnabled)
+            }
+            btnCycleEyePreset.setOnClickListener {
+                applyOpticalBenchEyePreset(opticalBenchEyePreset.next())
             }
 
             // Touch-drag eye simulation on open viewport when Touch Sim mode is active
@@ -405,6 +421,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setOpticalBenchMode(enabled: Boolean) {
+        opticalBenchEnabled = enabled
+        filamentRenderer.setOpticalBenchMode(enabled)
+        btnToggleBench.setText(if (enabled) R.string.btn_bench_on else R.string.btn_bench_off)
+        btnCycleEyePreset.visibility = if (enabled) View.VISIBLE else View.GONE
+        controlDeckContainer.visibility = if (enabled) View.GONE else View.VISIBLE
+        if (!enabled) {
+            applyOpticalBenchEyePreset(OpticalBenchEyePreset.LIVE)
+        }
+    }
+
+    private fun applyOpticalBenchEyePreset(preset: OpticalBenchEyePreset) {
+        opticalBenchEyePreset = preset
+        filamentRenderer.setOpticalBenchEyePreset(preset)
+        btnCycleEyePreset.text = preset.buttonLabel
+    }
+
     private fun showPrizeCollectionDialog() {
         collectionDialog?.dismiss()
         sessionController.onPause()
@@ -562,7 +595,20 @@ class MainActivity : AppCompatActivity() {
             "OFF"
         }
         val traceSuffix = if (lastTraceStatus.isNotEmpty()) "\nTrace  : $lastTraceStatus" else ""
-        val opticsSuffix = "\nOptics : Physical"
+        val rawZ = trackerController.lastRawSolvedDepthMeters()
+        val rawZStr = if (rawZ.isFinite()) {
+            val clampTag = if (trackerController.lastDepthClamped()) " [CLAMP!]" else ""
+            String.format(Locale.US, "%.0fmm%s", rawZ * 1000f, clampTag)
+        } else {
+            "n/a"
+        }
+        val opticsSuffix = String.format(
+            Locale.US,
+            "\nOptics : Physical | Bench:%s (%s) | RawZ:%s",
+            if (opticalBenchEnabled) "50mm" else "OFF",
+            opticalBenchEyePreset.wireTag,
+            rawZStr
+        )
         val scrJitOk = if (q.probeBackJitterPx <= com.amazingfish.prizeclaw3d.telemetry.QualityTelemetry.SCREEN_JITTER_PASS_PX) "PASS" else "HIGH"
         val vioSrcTag = when (vioCal.source) {
             com.amazingfish.prizeclaw3d.tracking.VioCameraSelfCalibrator.CalibrationSource.CONVERGED -> "LOCKED"

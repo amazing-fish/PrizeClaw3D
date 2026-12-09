@@ -111,6 +111,27 @@ class FilamentRenderer(
     @Volatile
     private var overrideScreenWidthMm: Float? = null
 
+    @Volatile
+    private var opticalBenchMode: Boolean = false
+
+    @Volatile
+    private var opticalBenchEyePreset: OpticalBenchEyePreset = OpticalBenchEyePreset.LIVE
+
+    fun setOpticalBenchMode(enabled: Boolean) {
+        opticalBenchMode = enabled
+        if (::clawScene.isInitialized) {
+            clawScene.setOpticalBenchMode(enabled)
+        }
+    }
+
+    fun isOpticalBenchMode(): Boolean = opticalBenchMode
+
+    fun setOpticalBenchEyePreset(preset: OpticalBenchEyePreset) {
+        opticalBenchEyePreset = preset
+    }
+
+    fun opticalBenchEyePreset(): OpticalBenchEyePreset = opticalBenchEyePreset
+
     fun init() {
         engine = Engine.create()
         renderer = engine.createRenderer()
@@ -209,7 +230,8 @@ class FilamentRenderer(
         )
         clawScene.rebuildCabinetForAperture(
             virtualWidth = aperture.width.toFloat(),
-            virtualHeight = aperture.height.toFloat()
+            virtualHeight = aperture.height.toFloat(),
+            scaleFactor = aperture.scaleFactor.toFloat()
         )
         onScreenSpecUpdated(spec)
     }
@@ -333,18 +355,47 @@ class FilamentRenderer(
             }
             val vsyncNanos = FramePacing.vsyncPeriodNanos(cachedRefreshHz)
             val photonLeadNanos = (frameTimeNanos + 2L * vsyncNanos - System.nanoTime()).coerceAtLeast(0L)
-            val fused = trackerController.sampleEyeForRender(nowNanos, photonLeadNanos)
+            val fused = trackerController.sampleEyeForRender(
+                renderTimestampNanos = nowNanos,
+                photonLeadNanos = photonLeadNanos,
+                recordToTrace = false
+            )
+            val preset = opticalBenchEyePreset
+            val benchActive = opticalBenchMode
+            clawScene.setOpticalBenchMode(benchActive)
+            val activeEyeMeters = preset.fixedEyeMeters ?: fused.eyeScreenMeters
+            val activeStateName = if (preset.fixedEyeMeters != null) "BENCH_FIXED" else fused.state.name
 
             // 3. Compute exact Robert Kooima 1:1 physical-window off-axis projection (orthoscopic, z = 0 locked).
             val matrices = KooimaProjection.computePhysicalWindow(
                 physicalScreenWidthMeters = screenSpec.widthMeters,
                 physicalScreenHeightMeters = screenSpec.heightMeters,
-                eyePhysicalMeters = fused.eyeScreenMeters
+                eyePhysicalMeters = activeEyeMeters
             )
 
             // 4. Apply exact asymmetric frustum + screen-aligned camera model matrix (NO LookAt!).
             camera.setCustomProjection(matrices.projectionMatrix, matrices.near, matrices.far)
             camera.setModelMatrix(matrices.cameraModelMatrix)
+
+            if (trackerController.traceRecorder.isRecording()) {
+                val p = matrices.projectionMatrix
+                val vp = view.viewport
+                trackerController.recordRenderedOpticalFrame(
+                    renderTimestampNanos = nowNanos,
+                    eyeScreenMeters = activeEyeMeters,
+                    stateName = activeStateName,
+                    benchMode = benchActive,
+                    eyeMode = preset.wireTag,
+                    viewportWidthPx = vp.width,
+                    viewportHeightPx = vp.height,
+                    projDiag = floatArrayOf(
+                        p[0].toFloat(),
+                        p[5].toFloat(),
+                        p[8].toFloat(),
+                        p[9].toFloat()
+                    )
+                )
+            }
 
             // 4b. Telemetry v2 (Issue #6): latency stages, screen-space probe jitter, frame pacing.
             recordQualityTelemetry(frameTimeNanos, nowNanos, matrices, fused)
