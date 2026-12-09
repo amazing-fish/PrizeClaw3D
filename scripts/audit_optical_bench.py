@@ -296,7 +296,6 @@ def audit_trace(path: Path, gt_distance_cm: Optional[float]) -> int:
 
     if solves:
         raw_zs = [float(s["raw_z"]) for s in solves]
-        clmp_zs = [float(s["z"]) for s in solves]
         clmp_cnt = sum(1 for s in solves if int(s.get("clmp", 0)) != 0)
         kfs = [float(s["kf"]) for s in solves]
         vsrcs: Dict[str, int] = {}
