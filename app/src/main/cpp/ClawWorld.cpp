@@ -700,12 +700,12 @@ struct ClawWorld::Impl {
         std::uniform_real_distribution<float> jitter(-0.010f, 0.010f);
         const float y = CabinetDims::FLOOR_Y + 0.10f;
         switch (idx) {
-            case 0: return JPH::RVec3(+0.04f + jitter(rng), y,         -0.36f + jitter(rng)); // Mochi Cat: front-center-right near chute divider
-            case 1: return JPH::RVec3(+0.01f + jitter(rng), y + 0.01f, -0.58f + jitter(rng)); // Lop Bunny: center-mid (parallax peek!)
-            case 2: return JPH::RVec3(-0.18f + jitter(rng), y + 0.01f, -0.62f + jitter(rng)); // Chubby Bear: rear-left behind chute wall
-            case 3: return JPH::RVec3(+0.16f + jitter(rng), y - 0.02f, -0.71f + jitter(rng)); // Flat Whale: rear-right
-            case 4: return JPH::RVec3(+0.18f + jitter(rng), y + 0.01f, -0.46f + jitter(rng)); // Shiba Capsule: front-right sitting dog
-            default: return JPH::RVec3(-0.04f + jitter(rng), y + 0.01f, -0.75f + jitter(rng));// Octo Star: rear-center deep showcase
+            case 0: return JPH::RVec3(+0.02f + jitter(rng), y,         -0.33f + jitter(rng)); // Mochi Cat: front-center near chute divider
+            case 1: return JPH::RVec3(+0.07f + jitter(rng), y + 0.01f, -0.50f + jitter(rng)); // Lop Bunny: center-right mid (parallax peek!)
+            case 2: return JPH::RVec3(-0.24f + jitter(rng), y + 0.01f, -0.54f + jitter(rng)); // Chubby Bear: rear-left behind chute wall
+            case 3: return JPH::RVec3(+0.22f + jitter(rng), y - 0.02f, -0.52f + jitter(rng)); // Flat Whale: rear-right
+            case 4: return JPH::RVec3(+0.22f + jitter(rng), y + 0.01f, -0.34f + jitter(rng)); // Shiba Capsule: front-right sitting dog
+            default: return JPH::RVec3(-0.08f + jitter(rng), y + 0.01f, -0.53f + jitter(rng));// Octo Star: rear-center-left showcase
         }
     }
 

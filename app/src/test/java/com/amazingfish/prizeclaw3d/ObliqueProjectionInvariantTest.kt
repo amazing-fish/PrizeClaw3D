@@ -314,13 +314,35 @@ class ObliqueProjectionInvariantTest {
         val key = VioCalibrationKey.fromProfile("1", 3584, 2688, 3.0f, 5.58f, 3.81f, false)
         assertTrue("Key must use v2 schema to clear legacy poisoned v1 entries, got $key", key.startsWith("v2|"))
 
-        // Lock 1:1 square cabinet behind z=0 within Kooima scene depth budget.
-        assertEquals(CabinetDimensions.OUTER_WIDTH, CabinetDimensions.OUTER_DEPTH, 1e-6f)
-        assertEquals(CabinetDimensions.INNER_WIDTH, CabinetDimensions.MAX_Z - CabinetDimensions.MIN_Z, 1e-6f)
+        // Lock front-wide arcade cabinet (W=0.86m > D=0.52m, W:D=1.65:1) behind z=0 within Kooima depth budget.
+        assertTrue(
+            "Front width must exceed side depth by >= 1.50x so side never looks longer than front",
+            CabinetDimensions.OUTER_WIDTH / CabinetDimensions.OUTER_DEPTH >= 1.50f
+        )
+        assertTrue(
+            "Inner width must exceed inner depth by >= 1.50x",
+            CabinetDimensions.INNER_WIDTH / (CabinetDimensions.MAX_Z - CabinetDimensions.MIN_Z) >= 1.50f
+        )
         assertTrue("Cabinet front must remain behind zero-parallax plane z=0", CabinetDimensions.OUTER_FRONT_Z < 0f)
         assertTrue(
             "Cabinet back must fit within Kooima SCENE_MAX_DEPTH_VIRTUAL",
             -CabinetDimensions.OUTER_BACK_Z.toDouble() <= KooimaProjection.SCENE_MAX_DEPTH_VIRTUAL
+        )
+
+        // Even at a steep 45° oblique peek, projected interior side-wall length must remain strictly
+        // shorter (< 0.65x) than the front facade width so the front always reads unmistakably wider.
+        val eye45 = Vec3((0.35 * sin(Math.toRadians(45.0))).toFloat(), 0.06f, (0.35 * cos(Math.toRadians(45.0))).toFloat())
+        val mat45 = KooimaProjection.computePhysicalWindow(phoneW, phoneH, eye45)
+        val hw = CabinetDimensions.OUTER_WIDTH * 0.5
+        val fl = mat45.projectToNdc(Vec3d(-hw, -0.06, CabinetDimensions.OUTER_FRONT_Z.toDouble()))
+        val fr = mat45.projectToNdc(Vec3d(+hw, -0.06, CabinetDimensions.OUTER_FRONT_Z.toDouble()))
+        val bl = mat45.projectToNdc(Vec3d(-hw, -0.06, CabinetDimensions.OUTER_BACK_Z.toDouble()))
+        val aspect = phoneH / phoneW
+        val frontLen = kotlin.math.hypot(fr.x - fl.x, (fr.y - fl.y) * aspect)
+        val sideLen = kotlin.math.hypot(bl.x - fl.x, (bl.y - fl.y) * aspect)
+        assertTrue(
+            "At 45° oblique peek, projected side/front ratio must stay < 0.65, got ${sideLen / frontLen}",
+            sideLen / frontLen < 0.65
         )
     }
 }

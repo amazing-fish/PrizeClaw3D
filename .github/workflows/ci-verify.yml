@@ -76,9 +76,11 @@ jobs:
               assert abs(kv - cv) < 1e-6, f"Cabinet contract drift: Kotlin {kname}={kv} != C++ {cname}={cv}"
           assert abs(parse_cpp("DEPTH") - (parse_cpp("MAX_Z") - parse_cpp("MIN_Z"))) < 1e-6, \
               "C++ CabinetDims::DEPTH must equal MAX_Z - MIN_Z"
-          assert abs(parse_kt("OUTER_WIDTH") - (parse_kt("OUTER_FRONT_Z") - parse_kt("OUTER_BACK_Z"))) < 1e-6, \
-              "Cabinet outer footprint must remain strictly 1:1 square (0.74m x 0.74m)"
-          print("OK: Kotlin CabinetDimensions and C++ ClawWorld.h 1:1 contract verified.")
+          outer_w = parse_kt("OUTER_WIDTH")
+          outer_d = parse_kt("OUTER_FRONT_Z") - parse_kt("OUTER_BACK_Z")
+          assert outer_w / outer_d >= 1.50, \
+              f"Cabinet must stay front-wide (W/D >= 1.50), got W={outer_w}, D={outer_d} ({outer_w/outer_d:.2f})"
+          print(f"OK: Kotlin CabinetDimensions and C++ ClawWorld.h front-wide contract verified (W={outer_w:.2f}m, D={outer_d:.2f}m, W:D={outer_w/outer_d:.2f}:1).")
           EOF
 
       - name: Run full JVM test suite (including oblique optics & 4-trace corpus)
