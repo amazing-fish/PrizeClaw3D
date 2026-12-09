@@ -60,7 +60,11 @@ object EyePositionSolver {
         /** Relative ray measurement noise multiplier (>= 1.0) for the anisotropic EKF. */
         val rayNoiseScale: Float = 1f,
         /** Estimated head pitch angle in degrees from smoothed cranial basis. */
-        val pitchDeg: Float = 0f
+        val pitchDeg: Float = 0f,
+        /** Unclamped raw depth Z_c directly from geometric solver before [MIN_CLAMPED_DEPTH_METERS] clamp. */
+        val rawSolvedDepthMeters: Float = depthMeters,
+        /** True when [rawSolvedDepthMeters] hit the lower/upper depth clamp bounds. */
+        val depthClamped: Boolean = false
     )
 
     /**
@@ -148,7 +152,9 @@ object EyePositionSolver {
             eyeScreenMeters = eyeScreen,
             depthMeters = clampedZ,
             confidence = confidence.coerceIn(0.1f, 1.0f),
-            usedForeshorteningCompensation = usedForeshortening
+            usedForeshorteningCompensation = usedForeshortening,
+            rawSolvedDepthMeters = zCam,
+            depthClamped = clampedZ != zCam
         )
     }
 
@@ -499,7 +505,9 @@ object EyePositionSolver {
             rightEyeWeight = wR,
             depthNoiseScale = depthNoiseScale,
             rayNoiseScale = rayNoiseScale,
-            pitchDeg = basis.pitchDeg
+            pitchDeg = basis.pitchDeg,
+            rawSolvedDepthMeters = solvedCam.z,
+            depthClamped = clampedZ != solvedCam.z
         )
     }
 

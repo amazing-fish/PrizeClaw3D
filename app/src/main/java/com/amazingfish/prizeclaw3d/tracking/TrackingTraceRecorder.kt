@@ -59,7 +59,32 @@ object TrackingTraceCodec {
         data class RenderEvent(
             override val timestampBootNanos: Long,
             val eyeScreenMeters: Vec3,
-            val stateName: String
+            val stateName: String,
+            val benchMode: Boolean = false,
+            val eyeMode: String = "LIVE",
+            val viewportWidthPx: Int = 0,
+            val viewportHeightPx: Int = 0,
+            val projDiag: FloatArray? = null
+        ) : TraceEvent()
+
+        /**
+         * Raw, pre-Kalman, pre-clamp geometric solver output per camera frame (Issue #55).
+         * Lets offline optical-bench audits separate depth clamping, VIO kf drift, and radial
+         * distortion directly from the live trace without guessing.
+         */
+        data class SolveEvent(
+            override val timestampBootNanos: Long,
+            val rawDepthMeters: Float,
+            val clampedDepthMeters: Float,
+            val depthClamped: Boolean,
+            val eyeScreenMeters: Vec3,
+            val vioKf: Float,
+            val vioSource: String,
+            val faceCalibrated: Boolean,
+            val yawDeg: Float,
+            val pitchDeg: Float,
+            val trackingMode: String,
+            val ipdPx: Float
         ) : TraceEvent()
     }
 
@@ -152,14 +177,61 @@ object TrackingTraceCodec {
     }
 
     fun encodeRender(e: TraceEvent.RenderEvent): String {
+        val sb = StringBuilder(192)
+        sb.append(
+            String.format(
+                Locale.US,
+                "{\"type\":\"render\",\"t\":%d,\"x\":%.5f,\"y\":%.5f,\"z\":%.5f,\"st\":\"%s\"",
+                e.timestampBootNanos,
+                e.eyeScreenMeters.x,
+                e.eyeScreenMeters.y,
+                e.eyeScreenMeters.z,
+                e.stateName
+            )
+        )
+        if (e.benchMode) {
+            sb.append(",\"bench\":1")
+        }
+        if (e.eyeMode != "LIVE") {
+            sb.append(",\"mode\":\"").append(e.eyeMode).append('"')
+        }
+        if (e.viewportWidthPx > 0 && e.viewportHeightPx > 0) {
+            sb.append(String.format(Locale.US, ",\"vp\":[%d,%d]", e.viewportWidthPx, e.viewportHeightPx))
+        }
+        val pd = e.projDiag
+        if (pd != null && pd.size >= 4) {
+            sb.append(
+                String.format(
+                    Locale.US,
+                    ",\"p\":[%.5f,%.5f,%.5f,%.5f]",
+                    pd[0], pd[1], pd[2], pd[3]
+                )
+            )
+        }
+        sb.append('}')
+        return sb.toString()
+    }
+
+    fun encodeSolve(e: TraceEvent.SolveEvent): String {
         return String.format(
             Locale.US,
-            "{\"type\":\"render\",\"t\":%d,\"x\":%.5f,\"y\":%.5f,\"z\":%.5f,\"st\":\"%s\"}",
+            "{\"type\":\"solve\",\"t\":%d,\"raw_z\":%.5f,\"z\":%.5f,\"clmp\":%d," +
+                "\"ex\":%.5f,\"ey\":%.5f,\"ez\":%.5f,\"kf\":%.4f,\"vsrc\":\"%s\"," +
+                "\"fcal\":%d,\"yaw\":%.2f,\"pit\":%.2f,\"mode\":\"%s\",\"ipd_px\":%.2f}",
             e.timestampBootNanos,
+            e.rawDepthMeters,
+            e.clampedDepthMeters,
+            if (e.depthClamped) 1 else 0,
             e.eyeScreenMeters.x,
             e.eyeScreenMeters.y,
             e.eyeScreenMeters.z,
-            e.stateName
+            e.vioKf,
+            e.vioSource,
+            if (e.faceCalibrated) 1 else 0,
+            e.yawDeg,
+            e.pitchDeg,
+            e.trackingMode,
+            e.ipdPx
         )
     }
 
@@ -265,6 +337,7 @@ object TrackingTraceCodec {
                     )
                 }
                 "render" -> {
+                    val vp = extractFloatArray(line, "vp", 2)
                     events.add(
                         TraceEvent.RenderEvent(
                             timestampBootNanos = extractLong(line, "t") ?: 0L,
@@ -273,7 +346,35 @@ object TrackingTraceCodec {
                                 extractFloat(line, "y") ?: 0f,
                                 extractFloat(line, "z") ?: 0.45f
                             ),
-                            stateName = extractString(line, "st") ?: "TRACKING"
+                            stateName = extractString(line, "st") ?: "TRACKING",
+                            benchMode = (extractLong(line, "bench") ?: 0L) != 0L,
+                            eyeMode = extractString(line, "mode") ?: "LIVE",
+                            viewportWidthPx = vp?.get(0)?.toInt() ?: 0,
+                            viewportHeightPx = vp?.get(1)?.toInt() ?: 0,
+                            projDiag = extractFloatArray(line, "p", 4)
+                        )
+                    )
+                }
+                "solve" -> {
+                    val clampedZ = extractFloat(line, "z") ?: 0.45f
+                    events.add(
+                        TraceEvent.SolveEvent(
+                            timestampBootNanos = extractLong(line, "t") ?: 0L,
+                            rawDepthMeters = extractFloat(line, "raw_z") ?: clampedZ,
+                            clampedDepthMeters = clampedZ,
+                            depthClamped = (extractLong(line, "clmp") ?: 0L) != 0L,
+                            eyeScreenMeters = Vec3(
+                                extractFloat(line, "ex") ?: 0f,
+                                extractFloat(line, "ey") ?: 0f,
+                                extractFloat(line, "ez") ?: clampedZ
+                            ),
+                            vioKf = extractFloat(line, "kf") ?: 1.0f,
+                            vioSource = extractString(line, "vsrc") ?: "NOMINAL",
+                            faceCalibrated = (extractLong(line, "fcal") ?: 0L) != 0L,
+                            yawDeg = extractFloat(line, "yaw") ?: 0f,
+                            pitchDeg = extractFloat(line, "pit") ?: 0f,
+                            trackingMode = extractString(line, "mode") ?: "BINOCULAR",
+                            ipdPx = extractFloat(line, "ipd_px") ?: 0f
                         )
                     )
                 }
@@ -464,14 +565,75 @@ class TrackingTraceRecorder(
         if (shouldFlush) stopAndFlushAsync()
     }
 
-    fun recordRender(renderBootNanos: Long, eyeScreenMeters: Vec3, stateName: String) {
+    fun recordSolve(
+        timestampBootNanos: Long,
+        rawDepthMeters: Float,
+        clampedDepthMeters: Float,
+        depthClamped: Boolean,
+        eyeScreenMeters: Vec3,
+        vioKf: Float,
+        vioSource: String,
+        faceCalibrated: Boolean,
+        yawDeg: Float,
+        pitchDeg: Float,
+        trackingMode: String,
+        ipdPx: Float
+    ) {
+        var shouldFlush = false
+        synchronized(this) {
+            if (!active) return
+            if (timestampBootNanos >= endBootNanos) {
+                shouldFlush = true
+            } else {
+                events.add(
+                    TrackingTraceCodec.TraceEvent.SolveEvent(
+                        timestampBootNanos = timestampBootNanos,
+                        rawDepthMeters = rawDepthMeters,
+                        clampedDepthMeters = clampedDepthMeters,
+                        depthClamped = depthClamped,
+                        eyeScreenMeters = eyeScreenMeters,
+                        vioKf = vioKf,
+                        vioSource = vioSource,
+                        faceCalibrated = faceCalibrated,
+                        yawDeg = yawDeg,
+                        pitchDeg = pitchDeg,
+                        trackingMode = trackingMode,
+                        ipdPx = ipdPx
+                    )
+                )
+            }
+        }
+        if (shouldFlush) stopAndFlushAsync()
+    }
+
+    fun recordRender(
+        renderBootNanos: Long,
+        eyeScreenMeters: Vec3,
+        stateName: String,
+        benchMode: Boolean = false,
+        eyeMode: String = "LIVE",
+        viewportWidthPx: Int = 0,
+        viewportHeightPx: Int = 0,
+        projDiag: FloatArray? = null
+    ) {
         var shouldFlush = false
         synchronized(this) {
             if (!active) return
             if (renderBootNanos >= endBootNanos) {
                 shouldFlush = true
             } else {
-                events.add(TrackingTraceCodec.TraceEvent.RenderEvent(renderBootNanos, eyeScreenMeters, stateName))
+                events.add(
+                    TrackingTraceCodec.TraceEvent.RenderEvent(
+                        timestampBootNanos = renderBootNanos,
+                        eyeScreenMeters = eyeScreenMeters,
+                        stateName = stateName,
+                        benchMode = benchMode,
+                        eyeMode = eyeMode,
+                        viewportWidthPx = viewportWidthPx,
+                        viewportHeightPx = viewportHeightPx,
+                        projDiag = projDiag
+                    )
+                )
                 renderCount++
             }
         }
@@ -537,6 +699,7 @@ class TrackingTraceRecorder(
                             is TrackingTraceCodec.TraceEvent.GyroEvent -> TrackingTraceCodec.encodeGyro(ev)
                             is TrackingTraceCodec.TraceEvent.CameraEvent -> TrackingTraceCodec.encodeCamera(ev)
                             is TrackingTraceCodec.TraceEvent.RenderEvent -> TrackingTraceCodec.encodeRender(ev)
+                            is TrackingTraceCodec.TraceEvent.SolveEvent -> TrackingTraceCodec.encodeSolve(ev)
                         }
                         writer.write(line)
                         writer.newLine()
@@ -623,6 +786,7 @@ object TrackingTraceReplayer {
                         scheduled.add(ev.timestampBootNanos to ev)
                     }
                 }
+                is TrackingTraceCodec.TraceEvent.SolveEvent -> Unit
             }
         }
         if (renderTimestampsNanos != null) {

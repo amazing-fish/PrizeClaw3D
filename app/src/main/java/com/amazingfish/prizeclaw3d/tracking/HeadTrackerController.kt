@@ -115,6 +115,10 @@ class HeadTrackerController(
 
     fun vioSelfCalSnapshot(): VioCameraSelfCalibrator.Snapshot = cameraTracker.vioSelfCalSnapshot()
 
+    fun lastRawSolvedDepthMeters(): Float = cameraTracker.lastRawSolvedDepthMeters
+
+    fun lastDepthClamped(): Boolean = cameraTracker.lastDepthClamped
+
     fun startTraceRecording(
         targetFile: File,
         onComplete: (TrackingTraceRecorder.FinishSummary?, Throwable?) -> Unit
@@ -146,13 +150,41 @@ class HeadTrackerController(
      * @param photonLeadNanos expected time from [renderTimestampNanos] until this frame is lit on
      *   the panel (Issue #7 photon-time prediction). 0 keeps the legacy "predict to now" behaviour.
      */
-    fun sampleEyeForRender(renderTimestampNanos: Long, photonLeadNanos: Long = 0L): HeadPoseFusion.FusedEyeState {
+    fun sampleEyeForRender(
+        renderTimestampNanos: Long,
+        photonLeadNanos: Long = 0L,
+        recordToTrace: Boolean = true
+    ): HeadPoseFusion.FusedEyeState {
         val fused = fusion.sampleForRender(renderTimestampNanos, gyroBuffer.latest(), photonLeadNanos)
         telemetry.recordRenderFrame(renderTimestampNanos, fused)
-        if (traceRecorder.isRecording()) {
+        if (recordToTrace && traceRecorder.isRecording()) {
             traceRecorder.recordRender(renderTimestampNanos, fused.eyeScreenMeters, fused.state.name)
         }
         return fused
+    }
+
+    fun recordRenderedOpticalFrame(
+        renderTimestampNanos: Long,
+        eyeScreenMeters: Vec3,
+        stateName: String,
+        benchMode: Boolean,
+        eyeMode: String,
+        viewportWidthPx: Int,
+        viewportHeightPx: Int,
+        projDiag: FloatArray?
+    ) {
+        if (traceRecorder.isRecording()) {
+            traceRecorder.recordRender(
+                renderBootNanos = renderTimestampNanos,
+                eyeScreenMeters = eyeScreenMeters,
+                stateName = stateName,
+                benchMode = benchMode,
+                eyeMode = eyeMode,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                projDiag = projDiag
+            )
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent) {

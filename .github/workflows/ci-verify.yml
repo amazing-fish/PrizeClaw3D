@@ -98,6 +98,7 @@ jobs:
               "com.amazingfish.prizeclaw3d.VioCameraSelfCalibratorTest",
               "com.amazingfish.prizeclaw3d.TraceCorpusRegressionTest",
               "com.amazingfish.prizeclaw3d.VerticalAimingCalculatorTest",
+              "com.amazingfish.prizeclaw3d.OpticalBenchDiagnosticsTest",
           ]
           for suite in suites:
               xml_path = pathlib.Path(f"app/build/test-results/testDebugUnitTest/TEST-{suite}.xml")

@@ -16,4 +16,7 @@
     <string name="btn_sfx_off">SFX Off</string>
     <string name="btn_delegate_gpu">MP: GPU</string>
     <string name="btn_delegate_cpu">MP: CPU</string>
+    <string name="btn_bench_off">Bench Off</string>
+    <string name="btn_bench_on">Bench On</string>
+    <string name="btn_eye_live">Eye: LIVE</string>
 </resources>

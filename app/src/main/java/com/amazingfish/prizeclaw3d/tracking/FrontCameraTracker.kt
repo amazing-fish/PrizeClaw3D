@@ -562,6 +562,14 @@ class FrontCameraTracker(
     @Volatile
     var mirrorHorizontalX: Boolean = false
 
+    @Volatile
+    var lastRawSolvedDepthMeters: Float = Float.NaN
+        private set
+
+    @Volatile
+    var lastDepthClamped: Boolean = false
+        private set
+
     private fun analyzeFrame(imageProxy: ImageProxy) {
         try {
             val landmarker = faceLandmarker ?: return
@@ -798,6 +806,7 @@ class FrontCameraTracker(
 
         val effIntrinsics: CameraIntrinsics
         val adjExpNs: Long
+        val vioSnapSnapshot: VioCameraSelfCalibrator.Snapshot
         synchronized(vioStateLock) {
             vioSelfCalibrator.onObservation(
                 expBootNanos = meta.exposureMidpointBootNanos,
@@ -807,6 +816,7 @@ class FrontCameraTracker(
                 rawGyroBuffer = rawGyroRingBuffer
             )
             val vioSnap = vioSelfCalibrator.snapshot()
+            vioSnapSnapshot = vioSnap
             if (abs(vioSnap.kfx - lastFaceCalKf) >= 0.04f) {
                 faceCalibrator.reset()
                 lastFaceCalKf = vioSnap.kfx
@@ -852,6 +862,26 @@ class FrontCameraTracker(
         )
 
         if (solved != null) {
+            lastRawSolvedDepthMeters = solved.rawSolvedDepthMeters
+            lastDepthClamped = solved.depthClamped
+            val ipdPx = hypot(
+                ((obs.rightIris.u - obs.leftIris.u) * w).toDouble(),
+                ((obs.rightIris.v - obs.leftIris.v) * h).toDouble()
+            ).toFloat()
+            traceRecorder?.recordSolve(
+                timestampBootNanos = effExpNs,
+                rawDepthMeters = solved.rawSolvedDepthMeters,
+                clampedDepthMeters = solved.depthMeters,
+                depthClamped = solved.depthClamped,
+                eyeScreenMeters = solved.eyeScreenMeters,
+                vioKf = vioSnapSnapshot.kfx,
+                vioSource = vioSnapSnapshot.source.name,
+                faceCalibrated = faceCalibrator.isCalibrated(),
+                yawDeg = solved.yawDeg,
+                pitchDeg = solved.pitchDeg,
+                trackingMode = solved.trackingMode.name,
+                ipdPx = ipdPx
+            )
             val deviceQuatAtExposure = gyroRingBuffer.sampleAt(effExpNs)
             fusion.onCameraEyeSample(
                 rawEyeScreenMeters = solved.eyeScreenMeters,

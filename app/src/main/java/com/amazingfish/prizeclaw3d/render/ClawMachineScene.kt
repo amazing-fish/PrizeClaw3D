@@ -38,10 +38,13 @@ class ClawMachineScene(
     private val assets: AssetManager
 ) {
     private val staticEntities = ArrayList<Int>()
+    private val opticalBenchEntities = ArrayList<Int>()
     private val dynamicEntities = ArrayList<Int>()
     private val lightEntities = ArrayList<Int>()
     private val meshes = ArrayList<MeshBuilder.FilamentMesh>()
     private val materialInstances = ArrayList<MaterialInstance>()
+    private var opticalBenchMode = false
+    private var currentScaleFactor = 0f
 
     private lateinit var plushMat: Material
     private lateinit var acrylicMat: Material
@@ -159,13 +162,21 @@ class ClawMachineScene(
         buildDynamicActors()
     }
 
-    fun rebuildCabinetForAperture(virtualWidth: Float, virtualHeight: Float) {
-        if (abs(virtualWidth - currentApertureW) < 1e-4f && abs(virtualHeight - currentApertureH) < 1e-4f) {
+    fun rebuildCabinetForAperture(
+        virtualWidth: Float,
+        virtualHeight: Float,
+        scaleFactor: Float = virtualWidth / 0.068f
+    ) {
+        if (abs(virtualWidth - currentApertureW) < 1e-4f &&
+            abs(virtualHeight - currentApertureH) < 1e-4f &&
+            abs(scaleFactor - currentScaleFactor) < 1e-3f
+        ) {
             return
         }
         clearStaticGeometry()
         currentApertureW = virtualWidth
         currentApertureH = virtualHeight
+        currentScaleFactor = scaleFactor
 
         // 1. Minimalist Zero-Parallax Window Frame strictly at z = 0 (physical display rim)
         val bezelMi = bezelMat.createInstance().apply {
@@ -558,6 +569,228 @@ class ClawMachineScene(
             castShadows = false,
             receiveShadows = false
         )
+
+        // 9. Optical Bench 50x50x50mm physical metric calibration rig (attached only when bench mode is ON)
+        buildOpticalBenchGeometry(virtualWidth, virtualHeight, scaleFactor)
+    }
+
+    /**
+     * Toggles between normal claw machine showcase and the zero-distraction 50x50x50mm physical
+     * Optical Bench calibration rig (Issue #55) without destroying physics state or entities.
+     */
+    fun setOpticalBenchMode(enabled: Boolean) {
+        if (opticalBenchMode == enabled) return
+        opticalBenchMode = enabled
+        val rm = engine.renderableManager
+        if (enabled) {
+            for (entity in staticEntities) {
+                if (rm.hasComponent(entity)) scene.removeEntity(entity)
+            }
+            for (entity in dynamicEntities) {
+                if (rm.hasComponent(entity)) scene.removeEntity(entity)
+            }
+            for (entity in opticalBenchEntities) {
+                if (rm.hasComponent(entity)) scene.addEntity(entity)
+            }
+        } else {
+            for (entity in opticalBenchEntities) {
+                if (rm.hasComponent(entity)) scene.removeEntity(entity)
+            }
+            for (entity in staticEntities) {
+                if (rm.hasComponent(entity)) scene.addEntity(entity)
+            }
+            for (entity in dynamicEntities) {
+                if (rm.hasComponent(entity)) scene.addEntity(entity)
+            }
+        }
+    }
+
+    /**
+     * Builds an exact 50.0 x 50.0 x 50.0 mm physical wireframe cube whose front face lies on z = 0
+     * (zero-parallax glass plane) with 10 mm physical ruler ticks along X, Y, and Z, plus high-contrast
+     * corner fiducials for ruler & second-camera retinal orthoscopy checks.
+     */
+    private fun buildOpticalBenchGeometry(
+        virtualWidth: Float,
+        virtualHeight: Float,
+        scaleFactor: Float
+    ) {
+        val edge = OpticalBenchGeometry.virtualCubeEdge(scaleFactor.toDouble())
+        val h = edge * 0.5f
+        val mm = OpticalBenchGeometry.physicalMetersToVirtual(0.001, scaleFactor.toDouble())
+
+        val backdropMi = createCabinetMat(0.045f, 0.048f, 0.055f, roughness = 0.96f, ao = 0f)
+        val frontCyanMi = createCabinetMat(
+            0.25f, 0.95f, 1.0f,
+            emissive = floatArrayOf(1.1f, 2.4f, 2.8f),
+            roughness = 0.25f,
+            ao = 0f
+        )
+        val backAmberMi = createCabinetMat(
+            1.0f, 0.62f, 0.20f,
+            emissive = floatArrayOf(2.8f, 1.35f, 0.35f),
+            roughness = 0.25f,
+            ao = 0f
+        )
+        val strutWhiteMi = createCabinetMat(
+            0.94f, 0.95f, 0.97f,
+            emissive = floatArrayOf(2.0f, 2.0f, 2.0f),
+            roughness = 0.30f,
+            ao = 0f
+        )
+        val depthTickMintMi = createCabinetMat(
+            0.40f, 0.95f, 0.65f,
+            emissive = floatArrayOf(0.8f, 2.1f, 1.2f),
+            roughness = 0.30f,
+            ao = 0f
+        )
+
+        // Neutral dark backdrop well behind the 50mm cube so bright struts have crisp contrast
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, virtualWidth * 4.5f, virtualHeight * 4.5f, 4f * mm),
+            backdropMi,
+            translationMatrix(0f, 0f, -edge * 2.4f)
+        )
+
+        val barT = 1.2f * mm
+        val frontDepthT = 0.6f * mm
+        val frontZ = -frontDepthT * 0.5f // strictly <= 0 so nothing pokes in front of the OLED glass
+        val backZ = -edge
+
+        // 1. Front 50.0 x 50.0 mm zero-parallax square on z = 0 (Cyan)
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, edge + barT, barT, frontDepthT),
+            frontCyanMi,
+            translationMatrix(0f, +h, frontZ)
+        )
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, edge + barT, barT, frontDepthT),
+            frontCyanMi,
+            translationMatrix(0f, -h, frontZ)
+        )
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, barT, edge + barT, frontDepthT),
+            frontCyanMi,
+            translationMatrix(-h, 0f, frontZ)
+        )
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, barT, edge + barT, frontDepthT),
+            frontCyanMi,
+            translationMatrix(+h, 0f, frontZ)
+        )
+
+        // 10 mm physical ruler ticks along all 4 front edges (-20, -10, 0, +10, +20 mm)
+        val tickW = 0.75f * mm
+        val tickLen = 3.8f * mm
+        for (k in -2..2) {
+            val offset = k * 10f * mm
+            val len = if (k == 0) tickLen * 1.35f else tickLen
+            // Top & bottom X-ruler ticks (pointing inward)
+            addOpticalBenchRenderable(
+                MeshBuilder.createBox(engine, tickW, len, frontDepthT),
+                frontCyanMi,
+                translationMatrix(offset, +h - len * 0.5f, frontZ)
+            )
+            addOpticalBenchRenderable(
+                MeshBuilder.createBox(engine, tickW, len, frontDepthT),
+                frontCyanMi,
+                translationMatrix(offset, -h + len * 0.5f, frontZ)
+            )
+            // Left & right Y-ruler ticks (pointing inward)
+            addOpticalBenchRenderable(
+                MeshBuilder.createBox(engine, len, tickW, frontDepthT),
+                frontCyanMi,
+                translationMatrix(-h + len * 0.5f, offset, frontZ)
+            )
+            addOpticalBenchRenderable(
+                MeshBuilder.createBox(engine, len, tickW, frontDepthT),
+                frontCyanMi,
+                translationMatrix(+h - len * 0.5f, offset, frontZ)
+            )
+        }
+        // Center screen-origin crosshair on z = 0 (±5 mm)
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, 10f * mm, 0.7f * mm, frontDepthT),
+            frontCyanMi,
+            translationMatrix(0f, 0f, frontZ)
+        )
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, 0.7f * mm, 10f * mm, frontDepthT),
+            frontCyanMi,
+            translationMatrix(0f, 0f, frontZ)
+        )
+
+        // 2. Back 50.0 x 50.0 mm square at z = -50.0 mm (Warm Amber) + inner center cross
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, edge + barT, barT, barT),
+            backAmberMi,
+            translationMatrix(0f, +h, backZ)
+        )
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, edge + barT, barT, barT),
+            backAmberMi,
+            translationMatrix(0f, -h, backZ)
+        )
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, barT, edge + barT, barT),
+            backAmberMi,
+            translationMatrix(-h, 0f, backZ)
+        )
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, barT, edge + barT, barT),
+            backAmberMi,
+            translationMatrix(+h, 0f, backZ)
+        )
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, edge, 0.65f * mm, 0.65f * mm),
+            backAmberMi,
+            translationMatrix(0f, 0f, backZ)
+        )
+        addOpticalBenchRenderable(
+            MeshBuilder.createBox(engine, 0.65f * mm, edge, 0.65f * mm),
+            backAmberMi,
+            translationMatrix(0f, 0f, backZ)
+        )
+
+        // 3. Four 50.0 mm depth struts (White) + 10 mm intermediate depth ticks (-10..-40 mm, Mint)
+        val strutT = 1.0f * mm
+        val cornerSigns = arrayOf(-1f to -1f, +1f to -1f, +1f to +1f, -1f to +1f)
+        for ((sx, sy) in cornerSigns) {
+            val cx = sx * h
+            val cy = sy * h
+            addOpticalBenchRenderable(
+                MeshBuilder.createBox(engine, strutT, strutT, edge),
+                strutWhiteMi,
+                translationMatrix(cx, cy, -h)
+            )
+            // 10 mm depth ticks along Z
+            for (step in 1..4) {
+                val zTick = -step * 10f * mm
+                val tLen = 3.2f * mm
+                addOpticalBenchRenderable(
+                    MeshBuilder.createBox(engine, tLen, tickW, tickW),
+                    depthTickMintMi,
+                    translationMatrix(cx - sx * tLen * 0.5f, cy, zTick)
+                )
+                addOpticalBenchRenderable(
+                    MeshBuilder.createBox(engine, tickW, tLen, tickW),
+                    depthTickMintMi,
+                    translationMatrix(cx, cy - sy * tLen * 0.5f, zTick)
+                )
+            }
+            // High-contrast 2.4 mm corner fiducial cubes (Cyan on z=0, Amber on z=-50mm)
+            val fidSize = 2.4f * mm
+            addOpticalBenchRenderable(
+                MeshBuilder.createBox(engine, fidSize, fidSize, frontDepthT * 1.5f),
+                frontCyanMi,
+                translationMatrix(cx, cy, frontZ)
+            )
+            addOpticalBenchRenderable(
+                MeshBuilder.createBox(engine, fidSize, fidSize, fidSize),
+                backAmberMi,
+                translationMatrix(cx, cy, backZ)
+            )
+        }
     }
 
     private fun buildDynamicActors() {
@@ -962,6 +1195,13 @@ class ClawMachineScene(
             EntityManager.get().destroy(entity)
         }
         staticEntities.clear()
+        for (entity in opticalBenchEntities) {
+            scene.removeEntity(entity)
+            engine.destroyEntity(entity)
+            if (tm.hasComponent(entity)) tm.destroy(entity)
+            EntityManager.get().destroy(entity)
+        }
+        opticalBenchEntities.clear()
     }
 
     private fun createPlushMat(
@@ -1027,8 +1267,36 @@ class ClawMachineScene(
         val tm = engine.transformManager
         tm.create(entity)
         tm.setTransform(tm.getInstance(entity), transform)
-        scene.addEntity(entity)
+        if (!opticalBenchMode) {
+            scene.addEntity(entity)
+        }
         staticEntities.add(entity)
+        return entity
+    }
+
+    private fun addOpticalBenchRenderable(
+        mesh: MeshBuilder.FilamentMesh,
+        mi: MaterialInstance,
+        transform: FloatArray
+    ): Int {
+        meshes.add(mesh)
+        val entity = EntityManager.get().create()
+        RenderableManager.Builder(1)
+            .boundingBox(mesh.boundingBox)
+            .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, mesh.vertexBuffer, mesh.indexBuffer, 0, mesh.indexCount)
+            .material(0, mi)
+            .castShadows(false)
+            .receiveShadows(false)
+            .culling(false)
+            .build(engine, entity)
+
+        val tm = engine.transformManager
+        tm.create(entity)
+        tm.setTransform(tm.getInstance(entity), transform)
+        if (opticalBenchMode) {
+            scene.addEntity(entity)
+        }
+        opticalBenchEntities.add(entity)
         return entity
     }
 
@@ -1053,7 +1321,9 @@ class ClawMachineScene(
         val tm = engine.transformManager
         tm.create(entity)
         tm.setTransform(tm.getInstance(entity), transform)
-        scene.addEntity(entity)
+        if (!opticalBenchMode) {
+            scene.addEntity(entity)
+        }
         dynamicEntities.add(entity)
         return entity
     }

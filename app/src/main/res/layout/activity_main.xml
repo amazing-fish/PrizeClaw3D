@@ -159,10 +159,38 @@
             android:textAllCaps="false"
             android:textColor="#F6E9D7"
             android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/btnToggleBench"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#BB254A54"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/btn_bench_off"
+            android:textAllCaps="false"
+            android:textColor="#D7F7FF"
+            android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/btnCycleEyePreset"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginTop="4dp"
+            android:backgroundTint="#BB544025"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/btn_eye_live"
+            android:textAllCaps="false"
+            android:textColor="#FFE9C7"
+            android:textSize="10sp"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Bottom tactile miniature arcade control deck (positioned over cabinet skirt, unobstructed plush view) -->
     <FrameLayout
+        android:id="@+id/controlDeckContainer"
         android:layout_width="match_parent"
         android:layout_height="156dp"
         android:layout_gravity="bottom"
