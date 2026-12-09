@@ -26,11 +26,11 @@ import kotlin.math.sqrt
 /**
  * Self-Contained Floor-Standing Arcade Claw Machine inside a Warm Studio Showcase.
  *
- * Proportioned cleanly to real-world Japanese/arcade single-player claw cabinet ratios
- * (`W : D : H = 0.74 : 0.74 : 1.68 = 1.00 : 1.00 : 2.27`, exact 1:1 square footprint) behind the
- * `z = 0` zero-parallax screen plane: recessed toe-kick plinth on a grounded studio floor,
- * waist-high lower cabinet housing the recessed prize retrieval flap & coin door, protruding control
- * deck, 4-post glass showcase, and tall illuminated marquee crown.
+ * Proportioned cleanly to real-world arcade claw cabinet ratios where the front showcase is clearly
+ * wider than side depth (`W : D : H = 0.86 : 0.52 : 1.68`, `W : D = 1.65 : 1`) behind the `z = 0`
+ * zero-parallax screen plane: recessed toe-kick plinth on a grounded studio floor, waist-high lower
+ * cabinet housing the recessed prize retrieval flap & coin door, sleek control deck, 4-post glass
+ * showcase, and tall illuminated marquee crown.
  */
 class ClawMachineScene(
     private val engine: Engine,
@@ -72,7 +72,7 @@ class ClawMachineScene(
     private var currentApertureH = 0f
     private val tmpMat = FloatArray(16)
 
-    // Strictly sourced from CabinetDimensions (mirrors ClawWorld.h 0.74m x 0.74m x 1.68m square cabinet)
+    // Strictly sourced from CabinetDimensions (mirrors ClawWorld.h 0.86m x 0.52m x 1.68m front-wide cabinet)
     private val innerW = CabinetDimensions.INNER_WIDTH
     private val outerW = CabinetDimensions.OUTER_WIDTH
     private val minZ = CabinetDimensions.MIN_Z
@@ -182,19 +182,20 @@ class ClawMachineScene(
             receiveShadows = false
         )
 
-        // 2. Cozy Warm Pastel Studio Room Backdrop behind the floor-standing cabinet
-        // Softened low-contrast lines keep parallax depth grounded without artificial long-tunnel stripes.
+        // 2. Cozy Warm Pastel Studio Alcove behind the front-wide cabinet
+        // Compact 1.15m backdrop depth keeps the cabinet visually front-dominant without deep-tunnel stretch.
+        val studioDepth = 1.15f
         val studioRoomMi = depthGridMat.createInstance().apply {
             setParameter("baseColor", Colors.RgbType.SRGB, 0.92f, 0.88f, 0.83f)
             setParameter("majorLineColor", Colors.RgbType.SRGB, 0.89f, 0.85f, 0.80f)
             setParameter("minorLineColor", Colors.RgbType.SRGB, 0.91f, 0.87f, 0.82f)
             setParameter("majorSpacing", 0.30f)
             setParameter("minorSpacing", 0.15f)
-            setParameter("boxDepth", 2.05f)
+            setParameter("boxDepth", studioDepth)
         }
         materialInstances.add(studioRoomMi)
         addStaticRenderable(
-            MeshBuilder.createInteriorTunnelBox(engine, virtualWidth * 2.55f, virtualHeight * 1.65f, 2.05f),
+            MeshBuilder.createInteriorTunnelBox(engine, virtualWidth * 2.55f, virtualHeight * 1.65f, studioDepth),
             studioRoomMi,
             identityMatrix(),
             castShadows = false,
@@ -215,28 +216,31 @@ class ClawMachineScene(
         val trayFloorMi = createCabinetMat(0.74f, 0.70f, 0.66f, roughness = 0.75f, ao = 0.30f)
         val railMetalMi = createCabinetMat(0.82f, 0.81f, 0.79f, roughness = 0.26f, metallic = 0.82f, ao = 0.08f)
 
-        val midZ = 0.5f * (minZ + maxZ)            // -0.57
-        val outerDepth = outerFrontZ - outerBackZ   // 0.74 (exact 1:1 with outerW = 0.74!)
-        val minX = -innerW * 0.5f                   // -0.34
-        val maxX = +innerW * 0.5f                   // +0.34
+        val midZ = 0.5f * (minZ + maxZ)            // -0.44
+        val outerDepth = outerFrontZ - outerBackZ   // 0.52 (front-wide W:D = 0.86 : 0.52 = 1.65 : 1)
+        val minX = -innerW * 0.5f                   // -0.40
+        val maxX = +innerW * 0.5f                   // +0.40
+        val chuteMidX = 0.5f * (minX + chuteMaxX)   // -0.28
+        val rightFacadeMidX = 0.5f * (chuteMaxX + outerW * 0.5f) // +0.135
 
-        // Grounded Studio Floor & subtle 1.10m x 1.10m arcade mat strictly behind z = 0
+        // Grounded Studio Floor & front-wide 1.20m x 0.78m arcade mat strictly behind z = 0
+        val studioFloorDepth = studioDepth - 0.02f
         addStaticRenderable(
-            MeshBuilder.createBox(engine, 5.20f, 0.04f, 2.03f),
+            MeshBuilder.createBox(engine, 5.20f, 0.04f, studioFloorDepth),
             studioFloorMi,
-            translationMatrix(0f, studioFloorY - 0.02f, -1.035f),
+            translationMatrix(0f, studioFloorY - 0.02f, -0.02f - studioFloorDepth * 0.5f),
             castShadows = false,
             receiveShadows = true
         )
         addStaticRenderable(
-            MeshBuilder.createBox(engine, 1.10f, 0.006f, 1.10f),
+            MeshBuilder.createBox(engine, 1.20f, 0.006f, 0.78f),
             floorMatMi,
             translationMatrix(0f, studioFloorY + 0.003f, midZ),
             castShadows = false,
             receiveShadows = true
         )
 
-        // 3. Recessed Toe-Kick Plinth (0.70 x 0.08 x 0.70, y in [-0.88, -0.80])
+        // 3. Recessed Toe-Kick Plinth (0.82 x 0.08 x 0.48, y in [-0.88, -0.80])
         val plinthH = plinthTopY - studioFloorY
         addStaticRenderable(
             MeshBuilder.createBox(engine, outerW - 0.04f, plinthH, outerDepth - 0.04f),
@@ -246,7 +250,7 @@ class ClawMachineScene(
             receiveShadows = true
         )
 
-        // 4. Lower Arcade Console Body (0.74 x 0.74 x 0.74, y in [plinthTopY=-0.80, floorY=-0.06])
+        // 4. Lower Arcade Console Body (0.86 x 0.74 x 0.52, y in [plinthTopY=-0.80, floorY=-0.06])
         val baseH = floorY - plinthTopY // 0.74
         val baseMidY = 0.5f * (floorY + plinthTopY)
         val wallT = 0.030f
@@ -263,7 +267,7 @@ class ClawMachineScene(
             trayFloorMi,
             translationMatrix(0f, trayY - 0.018f, midZ)
         )
-        // Left & Right exterior lower cabinet side panels (exact square depth 0.74m)
+        // Left & Right exterior lower cabinet side panels (compact 0.52m side depth)
         addStaticRenderable(
             MeshBuilder.createBox(engine, wallT, baseH, outerDepth),
             terracottaMi,
@@ -280,7 +284,7 @@ class ClawMachineScene(
             terracottaMi,
             translationMatrix(0f, baseMidY, outerBackZ + wallT * 0.5f)
         )
-        // Front lower cabinet facade framing the front-left prize retrieval bay (y in [-0.66, -0.26], x in [-0.34, -0.10]):
+        // Front lower cabinet facade framing the front-left prize retrieval bay (y in [-0.66, -0.26], x in [-0.40, -0.16]):
         val bayBottomY = -0.66f
         val bayTopY = -0.26f
         val frontZ = outerFrontZ - wallT * 0.5f
@@ -296,13 +300,13 @@ class ClawMachineScene(
             terracottaMi,
             translationMatrix(0f, 0.5f * (bayBottomY + plinthTopY), frontZ)
         )
-        // Front left corner jamb (x in [-0.37, -0.34], y in [-0.66, -0.26])
+        // Front left corner jamb (x in [-0.43, -0.40], y in [-0.66, -0.26])
         addStaticRenderable(
             MeshBuilder.createBox(engine, wallT, bayTopY - bayBottomY, wallT),
             terracottaMi,
             translationMatrix(-outerW * 0.5f + wallT * 0.5f, 0.5f * (bayTopY + bayBottomY), frontZ)
         )
-        // Front right lower facade beside chute bay (x in [-0.10, +0.37], y in [-0.66, -0.26])
+        // Front right lower facade beside chute bay (x in [-0.16, +0.43], y in [-0.66, -0.26])
         val rightFrontW = (outerW * 0.5f) - chuteMaxX
         addStaticRenderable(
             MeshBuilder.createBox(engine, rightFrontW, bayTopY - bayBottomY, wallT),
@@ -313,68 +317,70 @@ class ClawMachineScene(
         addStaticRenderable(
             MeshBuilder.createBox(engine, 0.256f, 0.018f, 0.040f),
             creamShellMi,
-            translationMatrix(-0.22f, bayTopY - 0.004f, outerFrontZ - 0.008f)
+            translationMatrix(chuteMidX, bayTopY - 0.004f, outerFrontZ - 0.008f)
         )
         addStaticRenderable(
             MeshBuilder.createBox(engine, 0.20f, 0.014f, 0.018f),
             ledGlowMi,
-            translationMatrix(-0.22f, bayTopY - 0.032f, chuteMinZ + 0.04f),
+            translationMatrix(chuteMidX, bayTopY - 0.032f, chuteMinZ + 0.04f),
             castShadows = false,
             receiveShadows = false
         )
         // Front-right coin acceptor & service door assembly
         addStaticRenderable(
-            MeshBuilder.createBox(engine, 0.26f, 0.38f, 0.012f),
+            MeshBuilder.createBox(engine, 0.28f, 0.38f, 0.012f),
             coinDoorMi,
-            translationMatrix(+0.16f, -0.46f, outerFrontZ + 0.006f)
+            translationMatrix(rightFacadeMidX, -0.46f, outerFrontZ + 0.006f)
         )
         addStaticRenderable(
-            MeshBuilder.createBox(engine, 0.21f, 0.14f, 0.010f),
+            MeshBuilder.createBox(engine, 0.22f, 0.14f, 0.010f),
             darkRecessMi,
-            translationMatrix(+0.16f, -0.37f, outerFrontZ + 0.012f)
+            translationMatrix(rightFacadeMidX, -0.37f, outerFrontZ + 0.012f)
         )
         addStaticRenderable(
             MeshBuilder.createBox(engine, 0.032f, 0.068f, 0.014f),
             terracottaMi,
-            translationMatrix(+0.11f, -0.37f, outerFrontZ + 0.018f)
+            translationMatrix(rightFacadeMidX - 0.05f, -0.37f, outerFrontZ + 0.018f)
         )
         addStaticRenderable(
             MeshBuilder.createBox(engine, 0.032f, 0.068f, 0.014f),
             terracottaMi,
-            translationMatrix(+0.21f, -0.37f, outerFrontZ + 0.018f)
+            translationMatrix(rightFacadeMidX + 0.05f, -0.37f, outerFrontZ + 0.018f)
         )
         addStaticRenderable(
             MeshBuilder.createBox(engine, 0.09f, 0.08f, 0.014f),
             darkRecessMi,
-            translationMatrix(+0.16f, -0.55f, outerFrontZ + 0.014f)
+            translationMatrix(rightFacadeMidX, -0.55f, outerFrontZ + 0.014f)
         )
 
-        // Waist-High Protruding Arcade Control Deck (y in [-0.14, -0.06], front face at z = -0.09 < 0)
+        // Waist-High Sleek Arcade Control Deck (0.06m protrusion -> total side profile 0.58m << 0.86m front width!)
+        val deckDepth = 0.060f
+        val deckMidZ = outerFrontZ + deckDepth * 0.5f
         addStaticRenderable(
-            MeshBuilder.createBox(engine, outerW, 0.08f, 0.11f),
+            MeshBuilder.createBox(engine, outerW, 0.075f, deckDepth),
             creamShellMi,
-            translationMatrix(0f, floorY - 0.04f, outerFrontZ + 0.055f)
+            translationMatrix(0f, floorY - 0.0375f, deckMidZ)
         )
         addStaticRenderable(
-            MeshBuilder.createBox(engine, outerW, 0.020f, 0.012f),
+            MeshBuilder.createBox(engine, outerW, 0.018f, 0.010f),
             sageTrimMi,
-            translationMatrix(0f, floorY - 0.012f, outerFrontZ + 0.111f)
+            translationMatrix(0f, floorY - 0.011f, outerFrontZ + deckDepth + 0.004f)
         )
         // Tactile mini joystick & arcade button on waist control deck
         addStaticRenderable(
-            MeshBuilder.createCylinder(engine, 0.009f, 0.048f, 12),
+            MeshBuilder.createCylinder(engine, 0.008f, 0.044f, 12),
             railMetalMi,
-            translationMatrix(-0.08f, floorY + 0.024f, outerFrontZ + 0.055f)
+            translationMatrix(-0.08f, floorY + 0.022f, deckMidZ)
         )
         addStaticRenderable(
-            MeshBuilder.createEllipsoid(engine, 0.022f, 0.022f, 0.022f, 12, 16),
+            MeshBuilder.createEllipsoid(engine, 0.020f, 0.020f, 0.020f, 12, 16),
             terracottaMi,
-            translationMatrix(-0.08f, floorY + 0.052f, outerFrontZ + 0.055f)
+            translationMatrix(-0.08f, floorY + 0.048f, deckMidZ)
         )
         addStaticRenderable(
-            MeshBuilder.createCylinder(engine, 0.028f, 0.018f, 16),
+            MeshBuilder.createCylinder(engine, 0.024f, 0.016f, 16),
             sageTrimMi,
-            translationMatrix(+0.16f, floorY + 0.009f, outerFrontZ + 0.055f)
+            translationMatrix(+0.18f, floorY + 0.008f, deckMidZ)
         )
 
         // 5. Raised Cozy Felt Play Floor (2 slabs matching Jolt exact 0.24m x 0.24m chute cutout!)
@@ -564,7 +570,7 @@ class ClawMachineScene(
         gantryBridgeEntity = addDynamicRenderable(
             MeshBuilder.createBox(engine, innerW - 0.02f, 0.016f, 0.022f),
             steelMi,
-            translationMatrix(0f, railY + 0.015f, -0.57f)
+            translationMatrix(0f, railY + 0.015f, 0.5f * (minZ + maxZ))
         )
 
         // Unit-height steel cable cylinder

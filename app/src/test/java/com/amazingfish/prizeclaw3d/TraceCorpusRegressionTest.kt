@@ -44,6 +44,14 @@ class TraceCorpusRegressionTest {
             }
         }
 
+        for (id in listOf("issue13_trace1", "issue13_trace2", "issue23_v062")) {
+            val tr = results.first { it.entry.id == id }
+            assertTrue(
+                "Real handheld trace $id must converge VIO kf in [1.20, 1.38], got ${tr.vioKfx}",
+                tr.vioKfx in 1.20f..1.38f
+            )
+        }
+
         val r29 = results.first { it.entry.id == "issue29_v070" }
         assertEquals("PHYSICAL_WINDOW", r29.trace.header?.optics)
         assertEquals(

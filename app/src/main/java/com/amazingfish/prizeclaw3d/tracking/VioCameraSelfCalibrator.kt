@@ -44,9 +44,9 @@ class VioCameraSelfCalibrator {
         private const val MAX_YAW_STEP_DEG = 12.0f
         private const val MIN_ADMIT_ANGLE_RAD = 0.025f
         private const val MIN_ANCHOR_ANGLE_RAD = 0.075f
-        private const val MIN_SINGLE_COS_ALIGN = 0.92f
-        private const val MIN_ANCHOR_COS_ALIGN = 0.94f
-        private const val MAX_REL_IPD_SPAN_DELTA = 0.12f
+        private const val MIN_SINGLE_COS_ALIGN = 0.88f
+        private const val MIN_ANCHOR_COS_ALIGN = 0.92f
+        private const val MAX_REL_IPD_SPAN_DELTA = 0.14f
         private const val ANCHOR_MIN_VIS_GYRO_RATIO = 0.55f
         private const val ANCHOR_MAX_VIS_GYRO_RATIO = 1.85f
         private const val MIN_EXCITED_RAY_RAD = 0.025f
@@ -58,8 +58,8 @@ class VioCameraSelfCalibrator {
         private const val K_MAX = 1.55f
         private const val HUBER_RAD = 0.08f
         private const val MIN_GYRO_COVERAGE = 0.85f
-        private const val MAX_INIT_REL_MAD = 0.10f
-        private const val MAX_INIT_MEAN_REL_ERR = 0.14
+        private const val MAX_INIT_REL_MAD = 0.14f
+        private const val MAX_INIT_MEAN_REL_ERR = 0.24
         private const val LOCK_MIN_PAIRS = 18
         private const val LOCK_MIN_AXIS_SAMPLES = 6
         private const val MAX_LOCK_REL_MAD = 0.055f

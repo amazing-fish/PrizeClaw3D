@@ -65,14 +65,18 @@ class ProjectionLengthSolidificationTest {
     }
 
     @Test
-    fun cabinetDimensionsKeepExactOneToOneSquareFootprintAndRealProportions() {
-        assertEquals(0.74f, CabinetDimensions.OUTER_WIDTH, 1e-6f)
-        assertEquals(0.74f, CabinetDimensions.OUTER_DEPTH, 1e-6f)
-        assertEquals(CabinetDimensions.OUTER_WIDTH, CabinetDimensions.OUTER_DEPTH, 1e-6f)
-        assertEquals(0.74f, CabinetDimensions.OUTER_FRONT_Z - CabinetDimensions.OUTER_BACK_Z, 1e-6f)
+    fun cabinetDimensionsKeepFrontWideArcadeFootprintAndRealProportions() {
+        assertEquals(0.86f, CabinetDimensions.OUTER_WIDTH, 1e-6f)
+        assertEquals(0.52f, CabinetDimensions.OUTER_DEPTH, 1e-6f)
+        assertEquals(0.52f, CabinetDimensions.OUTER_FRONT_Z - CabinetDimensions.OUTER_BACK_Z, 1e-6f)
+        assertTrue(
+            "Cabinet front width must be clearly wider than side depth (W:D >= 1.50)",
+            CabinetDimensions.OUTER_WIDTH / CabinetDimensions.OUTER_DEPTH >= 1.50f
+        )
         assertEquals(1.68f, CabinetDimensions.TOTAL_HEIGHT, 1e-6f)
-        assertEquals(0.68f, CabinetDimensions.INNER_WIDTH, 1e-6f)
-        assertEquals(0.68f, CabinetDimensions.MAX_Z - CabinetDimensions.MIN_Z, 1e-6f)
+        assertEquals(0.80f, CabinetDimensions.INNER_WIDTH, 1e-6f)
+        assertEquals(0.46f, CabinetDimensions.INNER_DEPTH, 1e-6f)
+        assertEquals(0.46f, CabinetDimensions.MAX_Z - CabinetDimensions.MIN_Z, 1e-6f)
     }
 
     @Test
