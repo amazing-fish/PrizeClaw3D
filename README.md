@@ -62,6 +62,9 @@ Android 端单机台高完成度 3D 物理抓娃娃机垂直切片（Vertical Sl
 - [x] **v1.1.1（斜向视角 VIO 焦距防污染加固 + GitHub Actions PR CI 永久门禁固化，Issues #49 / #32，PR #50）**
   - **斜向投射角度非真实根因修复（`VioCameraSelfCalibrator.kt` / `VioCalibrationStore.kt`）**：定位 `v0.7.2`–`v1.1.0` 中已持久化的 `kf` 在重启或斜向玩法中被 6 对头动/手腕支点样本覆写污染（漂移至 `0.76` 或 `1.55`，致 35° 斜视侧壁虚拉 `1.81×`）的根因；升级持久化 Schema `v1 → v2`（自动清零旧版潜在污染值），为单帧/锚点样本统一增加视觉-陀螺仪余弦方向对齐（`>= 0.92 / 0.94`）与 IPD 深度稳定校验、4 轮斜视角非线性求解、归一化残差/MAD 质量门禁，以及 `PERSISTED`/`CONVERGED` 双轴各向同性锁保护
   - **斜向投影不变量测试 & 永久 PR CI 门禁（`ObliqueProjectionInvariantTest.kt` / `.github/workflows/ci-verify.yml`）**：新增 5 项斜向视角/垂直准线/抗污染回归单测（JVM 全量 **100/100** 通过），并固化每次 PR 与 push 到 `main` 自动执行的 `CI Verify` 工作流（Kotlin↔C++ `CabinetDimensions` 1:1 契约校验 + 强制 JUnit XML `tests>0 && failures==0 && errors==0 && skipped==0` fail-closed 门禁 + 跨标准库确定性 C++ Jolt 288 周期无头物理压测）
+- [x] **v1.1.2（按真实街机正面宽比例重构机台 `0.86×0.52m` + 真机冷启 VIO 收敛门禁修复，Issue #52 / Refs #49, #32，PR #53）**
+  - **真实街机“正面宽、侧面短”比例重构（`CabinetDimensions.kt` / `ClawWorld.h` / `ClawWorld.cpp` / `ClawMachineScene.kt`）**：定位旧版 `0.74×0.74m` 正方箱体叠加 `0.11m` 操控台（总侧深 `0.85m >` 正面宽 `0.74m`）与 `2.05m` 深隧道展厅导致 35°–45° 斜看时侧面长度反超正面的观感根因；将外机台重构为真实街机横向宽比例 **`0.86 × 0.52 m`（`W:D = 1.65:1`，内腔 `0.80 × 0.46 m` / `1.74:1`）**，操控台收窄至 `0.06m`（总侧深 `0.58m`，正面宽:总侧深 = `1.48:1`），展厅收紧为 `1.15m` 紧凑壁龛，使 35°–45° 斜视角下侧壁投影比降至 `0.43–0.60`，正面在全视角下始终明显长于侧面；同步重排 6 款娃娃初始点位与 `±0.32m` 均匀避障天车边界（288 周期 Jolt 无头压测 `38.4 μs/step`、0 违规、技能单调性 `37.5% > 31.2% > 21.9%`、6 娃娃难度分布 `15.6%–68.8%`）
+  - **真机冷启 VIO 收敛门禁校准 & CI 锁定（`VioCameraSelfCalibrator.kt` / `TraceCorpusRegressionTest.kt` / `ObliqueProjectionInvariantTest.kt` / `ci-verify.yml`）**：修复 `v1.1.1` 冷启初始门禁过严导致 `issue23_v062` 实机轨迹在 `v2` 清空缓存后停留在 `kf=1.000`（额外拉长侧壁 `1.35×`）的回归，同时保留 `PERSISTED`/`sessionLocked` 严格双轴抗污染锁；CI 永久固化 `W/D >= 1.50`、45° `side/front < 0.65` 及全部 3 条真实手持轨迹收敛至 `kf ∈ [1.20, 1.38]`（JVM 全量 **100/100** 通过）
 
 ## 构建与验证
 
@@ -85,6 +88,6 @@ gradle testDebugUnitTest assembleDebug
 
 ## 安装与升级（固定签名）
 
-- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.x` / `v0.7.x` / `v1.0.0` 升级到 `v1.1.0` 均可直接覆盖安装，无需卸载重装**。
+- GitHub Releases 中的 APK 自 `v0.6.0-photo-window` 起统一使用固定签名证书（SHA-256 `eaaf023c1c180d633ab94c8af64ca898e25ad790d769a9db578f54083e69aefc`）；**从 `v0.6.x` / `v0.7.x` / `v1.0.0` / `v1.1.x` 升级到 `v1.1.2` 均可直接覆盖安装，无需卸载重装**。
 - `v0.5.1` 及更早版本由 CI 临时密钥签名，从这些旧版本升级时需先卸载一次，之后不再需要。
 - 发布流水线从仓库 Secrets（`APK_SIGNING_KEYSTORE_B64` / `APK_SIGNING_STORE_PASSWORD` / `APK_SIGNING_KEY_ALIAS` / `APK_SIGNING_KEY_PASSWORD`）解码签名密钥，缺失时直接失败，并在发布前用 `apksigner` 校验证书指纹；本地构建未设置 `PRIZECLAW_KEYSTORE_*` 环境变量时仍使用本机默认 debug 密钥。
